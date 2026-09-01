@@ -6,10 +6,15 @@ from pathlib import Path
 
 from flask import current_app, jsonify, request, Response, send_file
 from flask_login import login_required, current_user
+from sqlalchemy import func
 from PIL import Image as PILImage
 
 from .. import db, logger
-from ..models import Video, VideoInfo, VideoView, GameMetadata, VideoGameLink, Image, ImageInfo, ImageGameLink, ImageView
+from ..models import (
+    Video, VideoInfo, VideoView, GameMetadata, VideoGameLink,
+    Image, ImageInfo, ImageGameLink, ImageView,
+    GameSeries, GameCollection, GameCollectionLink,
+)
 from ..steamgrid import SteamGridDBClient
 from . import api
 from .helpers import (
@@ -720,3 +725,170 @@ def reject_game_suggestion(video_id):
         logger.info(f"User rejected game suggestion for video {video_id}")
 
     return Response(status=204)
+
+
+# ── Game series (franchise) + collections ───────────────────────────────────
+
+_SERIES_HEX = re.compile(r'^#[0-9a-fA-F]{6}$')
+
+
+@api.route('/api/game-series', methods=["GET"])
+def list_game_series():
+    series = GameSeries.query.order_by(GameSeries.sort_order, GameSeries.name).all()
+    counts = dict(
+        db.session.query(GameMetadata.series_id, func.count(GameMetadata.id))
+        .filter(GameMetadata.series_id.isnot(None))
+        .group_by(GameMetadata.series_id).all()
+    )
+    return jsonify([{**s.json(), "game_count": counts.get(s.id, 0)} for s in series])
+
+
+@api.route('/api/game-series', methods=["POST"])
+@login_required
+def create_game_series():
+    data = request.json or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return Response(status=400, response='name is required.')
+    if GameSeries.query.filter_by(name=name).first():
+        return Response(status=409, response='A series with that name exists.')
+    color = data.get('color')
+    if color and not _SERIES_HEX.match(color):
+        return Response(status=400, response='color must be #RRGGBB.')
+    s = GameSeries(name=name, color=color or None, sort_order=int(data.get('sort_order', 0)),
+                   created_at=datetime.utcnow())
+    db.session.add(s)
+    db.session.commit()
+    return jsonify(s.json()), 201
+
+
+@api.route('/api/game-series/<int:series_id>', methods=["PUT"])
+@login_required
+def update_game_series(series_id):
+    s = db.session.get(GameSeries, series_id)
+    if not s:
+        return Response(status=404)
+    data = request.json or {}
+    if 'name' in data and data['name'].strip():
+        s.name = data['name'].strip()
+    if 'color' in data:
+        c = data['color']
+        if c and not _SERIES_HEX.match(c):
+            return Response(status=400, response='color must be #RRGGBB.')
+        s.color = c or None
+    if 'sort_order' in data:
+        s.sort_order = int(data['sort_order'])
+    db.session.commit()
+    return jsonify(s.json())
+
+
+@api.route('/api/game-series/<int:series_id>', methods=["DELETE"])
+@login_required
+def delete_game_series(series_id):
+    s = db.session.get(GameSeries, series_id)
+    if not s:
+        return Response(status=404)
+    GameMetadata.query.filter_by(series_id=series_id).update({'series_id': None})
+    db.session.delete(s)
+    db.session.commit()
+    return Response(status=200)
+
+
+@api.route('/api/game-collections', methods=["GET"])
+def list_game_collections():
+    cols = GameCollection.query.order_by(GameCollection.name).all()
+    counts = dict(
+        db.session.query(GameCollectionLink.collection_id, func.count(GameCollectionLink.id))
+        .group_by(GameCollectionLink.collection_id).all()
+    )
+    return jsonify([{**c.json(), "game_count": counts.get(c.id, 0)} for c in cols])
+
+
+@api.route('/api/game-collections', methods=["POST"])
+@login_required
+def create_game_collection():
+    data = request.json or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return Response(status=400, response='name is required.')
+    if GameCollection.query.filter_by(name=name).first():
+        return Response(status=409, response='A collection with that name exists.')
+    color = data.get('color')
+    if color and not _SERIES_HEX.match(color):
+        return Response(status=400, response='color must be #RRGGBB.')
+    c = GameCollection(name=name, color=color or None, created_at=datetime.utcnow())
+    db.session.add(c)
+    db.session.commit()
+    return jsonify(c.json()), 201
+
+
+@api.route('/api/game-collections/<int:collection_id>', methods=["PUT"])
+@login_required
+def update_game_collection(collection_id):
+    c = db.session.get(GameCollection, collection_id)
+    if not c:
+        return Response(status=404)
+    data = request.json or {}
+    if 'name' in data and data['name'].strip():
+        c.name = data['name'].strip()
+    if 'color' in data:
+        col = data['color']
+        if col and not _SERIES_HEX.match(col):
+            return Response(status=400, response='color must be #RRGGBB.')
+        c.color = col or None
+    db.session.commit()
+    return jsonify(c.json())
+
+
+@api.route('/api/game-collections/<int:collection_id>', methods=["DELETE"])
+@login_required
+def delete_game_collection(collection_id):
+    c = db.session.get(GameCollection, collection_id)
+    if not c:
+        return Response(status=404)
+    GameCollectionLink.query.filter_by(collection_id=collection_id).delete()
+    db.session.delete(c)
+    db.session.commit()
+    return Response(status=200)
+
+
+@api.route('/api/games/<game_key>/series', methods=["PUT"])
+@login_required
+def set_game_series(game_key):
+    game = resolve_game(game_key)
+    if not game:
+        return Response(status=404)
+    data = request.json or {}
+    sid = data.get('series_id')
+    if sid is not None and not db.session.get(GameSeries, sid):
+        # allow creating by name on the fly
+        name = (data.get('series_name') or '').strip()
+        if name:
+            s = GameSeries.query.filter_by(name=name).first()
+            if not s:
+                s = GameSeries(name=name, created_at=datetime.utcnow())
+                db.session.add(s)
+                db.session.flush()
+            sid = s.id
+        else:
+            return Response(status=400, response='Unknown series_id.')
+    game.series_id = sid
+    game.updated_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify(game.json())
+
+
+@api.route('/api/games/<game_key>/collections', methods=["PUT"])
+@login_required
+def set_game_collections(game_key):
+    game = resolve_game(game_key)
+    if not game:
+        return Response(status=404)
+    data = request.json or {}
+    ids = data.get('collection_ids') or []
+    GameCollectionLink.query.filter_by(game_id=game.id).delete()
+    for cid in ids:
+        if db.session.get(GameCollection, cid):
+            db.session.add(GameCollectionLink(collection_id=cid, game_id=game.id))
+    db.session.commit()
+    return jsonify(game.json())

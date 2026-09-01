@@ -62,6 +62,38 @@ const service = {
   updateGame(gameKey, data) {
     return Api().put(`/api/games/${gameKey}`, data)
   },
+
+  // Series (franchise) + collections
+  getSeries() {
+    return Api().get('/api/game-series')
+  },
+  createSeries(data) {
+    return Api().post('/api/game-series', data)
+  },
+  updateSeries(id, data) {
+    return Api().put(`/api/game-series/${id}`, data)
+  },
+  deleteSeries(id) {
+    return Api().delete(`/api/game-series/${id}`)
+  },
+  getCollections() {
+    return Api().get('/api/game-collections')
+  },
+  createCollection(data) {
+    return Api().post('/api/game-collections', data)
+  },
+  updateCollection(id, data) {
+    return Api().put(`/api/game-collections/${id}`, data)
+  },
+  deleteCollection(id) {
+    return Api().delete(`/api/game-collections/${id}`)
+  },
+  setGameSeries(gameKey, seriesId, seriesName) {
+    return Api().put(`/api/games/${gameKey}/series`, { series_id: seriesId, series_name: seriesName })
+  },
+  setGameCollections(gameKey, collectionIds) {
+    return Api().put(`/api/games/${gameKey}/collections`, { collection_ids: collectionIds })
+  },
   uploadCustomAsset(gameKey, assetType, file) {
     const form = new FormData()
     form.append('asset_type', assetType)

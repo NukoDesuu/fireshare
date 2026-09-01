@@ -123,6 +123,7 @@ class GameMetadata(db.Model):
     # 'steamgriddb' (default) | 'custom' (only user-uploaded art) | 'color'
     # ('color' => ignore all art, always render the colour block with the name)
     art_source          = db.Column(db.String(16), nullable=False, default='steamgriddb', server_default='steamgriddb')
+    series_id           = db.Column(db.Integer, db.ForeignKey("game_series.id"), nullable=True, index=True)
     hero_url            = db.Column(db.String(2048), nullable=True)
     logo_url            = db.Column(db.String(2048), nullable=True)
     icon_url            = db.Column(db.String(2048), nullable=True)
@@ -189,6 +190,20 @@ class GameMetadata(db.Model):
                     return f"{base}/{slot_file}.webp"
             return None
 
+        series = None
+        collections = []
+        try:
+            if self.series_id:
+                s = db.session.get(GameSeries, self.series_id)
+                series = s.json() if s else None
+            links = GameCollectionLink.query.filter_by(game_id=self.id).all()
+            for l in links:
+                c = db.session.get(GameCollection, l.collection_id)
+                if c:
+                    collections.append(c.json())
+        except Exception:
+            pass
+
         return {
             "id": self.id,
             "steamgriddb_id": self.steamgriddb_id,
@@ -199,6 +214,8 @@ class GameMetadata(db.Model):
             "name": self.name,
             "release_date": self.release_date,
             "color": self.color or self._default_color(),
+            "series": series,
+            "collections": collections,
             "hero_url": art("hero_1"),
             "banner_url": art("hero_2"),
             "logo_url": art("logo_1"),
@@ -655,6 +672,42 @@ class MediaAttribute(db.Model):
             "value_text": self.value_text,
             "value_number": self.value_number,
         }
+
+
+class GameSeries(db.Model):
+    """A franchise / series. Each game has at most one (game_metadata.series_id)."""
+    __tablename__ = "game_series"
+
+    id         = db.Column(db.Integer, primary_key=True)
+    name       = db.Column(db.String(128), unique=True, nullable=False, index=True)
+    color      = db.Column(db.String(7), nullable=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime())
+
+    def json(self):
+        return {"id": self.id, "name": self.name, "color": self.color, "sort_order": self.sort_order}
+
+
+class GameCollection(db.Model):
+    """A free-form bucket of games (many-to-many via game_collection_link)."""
+    __tablename__ = "game_collection"
+
+    id         = db.Column(db.Integer, primary_key=True)
+    name       = db.Column(db.String(128), unique=True, nullable=False, index=True)
+    color      = db.Column(db.String(7), nullable=True)
+    created_at = db.Column(db.DateTime())
+
+    def json(self):
+        return {"id": self.id, "name": self.name, "color": self.color}
+
+
+class GameCollectionLink(db.Model):
+    __tablename__ = "game_collection_link"
+    __table_args__ = (db.UniqueConstraint("collection_id", "game_id"),)
+
+    id            = db.Column(db.Integer, primary_key=True)
+    collection_id = db.Column(db.Integer, db.ForeignKey("game_collection.id"), nullable=False, index=True)
+    game_id       = db.Column(db.Integer, db.ForeignKey("game_metadata.id"), nullable=False, index=True)
 
 
 class MediaAttributeOption(db.Model):

@@ -22,16 +22,21 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import CheckIcon from '@mui/icons-material/Check'
 import ImageIcon from '@mui/icons-material/Image'
 import AddIcon from '@mui/icons-material/Add'
+import GridViewIcon from '@mui/icons-material/GridView'
+import ViewListIcon from '@mui/icons-material/ViewList'
+import CategoryIcon from '@mui/icons-material/Category'
 import { useNavigate } from 'react-router-dom'
 import { GameService } from '../services'
 import { dialogPaperSx, dialogTitleSx, helperTextSx, checkboxSx } from '../common/modalStyles'
 import { recordAssetBust, applyAssetBusts } from '../services/GameService'
-import { getGameAssetUrl } from '../common/utils'
+import { getGameAssetUrl, getSetting, setSetting } from '../common/utils'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import GameArt from '../components/game/GameArt'
 import CustomGameDialog from '../components/game/CustomGameDialog'
+import GameOrgDialog from '../components/game/GameOrgDialog'
+import { ToggleButton, ToggleButtonGroup, Tooltip } from '@mui/material'
 
 const Games = ({ authenticated, searchText }) => {
   const [games, setGames] = React.useState([])
@@ -43,7 +48,10 @@ const Games = ({ authenticated, searchText }) => {
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
   const [editingGame, setEditingGame] = React.useState(null)
   const [customDialog, setCustomDialog] = React.useState({ open: false, game: null })
+  const [orgDialog, setOrgDialog] = React.useState({ open: false, game: null })
   const [alert, setAlert] = React.useState({ open: false })
+  const [viewMode, setViewMode] = React.useState(() => getSetting('games_view') || 'grid')
+  const [groupBy, setGroupBy] = React.useState(() => getSetting('games_group_by') || 'none')
   const navigate = useNavigate()
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
@@ -65,6 +73,47 @@ const Games = ({ authenticated, searchText }) => {
         setLoading(false)
       })
   }, [])
+
+  const changeView = (v) => {
+    if (!v) return
+    setViewMode(v)
+    setSetting('games_view', v)
+  }
+  const changeGroupBy = (v) => {
+    if (!v) return
+    setGroupBy(v)
+    setSetting('games_group_by', v)
+  }
+
+  // Group filtered games for rendering
+  const gameGroups = React.useMemo(() => {
+    const sorted = [...filteredGames].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }),
+    )
+    if (groupBy === 'none') return [{ key: '', label: null, games: sorted }]
+
+    const buckets = new Map()
+    const ungrouped = []
+    for (const g of sorted) {
+      if (groupBy === 'series') {
+        if (g.series) {
+          if (!buckets.has(g.series.id)) buckets.set(g.series.id, { key: g.series.id, label: g.series.name, games: [] })
+          buckets.get(g.series.id).games.push(g)
+        } else ungrouped.push(g)
+      } else {
+        // collection — a game can be in several
+        const cols = g.collections || []
+        if (cols.length === 0) ungrouped.push(g)
+        for (const c of cols) {
+          if (!buckets.has(c.id)) buckets.set(c.id, { key: c.id, label: c.name, games: [] })
+          buckets.get(c.id).games.push(g)
+        }
+      }
+    }
+    const groups = [...buckets.values()].sort((a, b) => a.label.localeCompare(b.label))
+    if (ungrouped.length) groups.push({ key: '__ungrouped__', label: 'Ungrouped', games: ungrouped })
+    return groups
+  }, [filteredGames, groupBy])
 
   React.useEffect(() => {
     loadGames()
@@ -214,6 +263,52 @@ const Games = ({ authenticated, searchText }) => {
                         </Button>
                       </ButtonGroup>
                     ) : null}
+                    {!editMode && !isMdDown && (
+                      <>
+                        <ToggleButtonGroup
+                          exclusive
+                          size="small"
+                          value={groupBy}
+                          onChange={(_, v) => changeGroupBy(v)}
+                          sx={{
+                            height: 38,
+                            '& .MuiToggleButton-root': {
+                              color: '#FFFFFF88',
+                              borderColor: '#FFFFFF26',
+                              textTransform: 'none',
+                              px: 1.25,
+                              '&.Mui-selected': { color: 'white', bgcolor: '#2684FF33' },
+                            },
+                          }}
+                        >
+                          <ToggleButton value="none">Flat</ToggleButton>
+                          <ToggleButton value="series">By series</ToggleButton>
+                          <ToggleButton value="collection">By collection</ToggleButton>
+                        </ToggleButtonGroup>
+                        <ToggleButtonGroup
+                          exclusive
+                          size="small"
+                          value={viewMode}
+                          onChange={(_, v) => changeView(v)}
+                          sx={{
+                            height: 38,
+                            '& .MuiToggleButton-root': {
+                              color: '#FFFFFF88',
+                              borderColor: '#FFFFFF26',
+                              px: 1,
+                              '&.Mui-selected': { color: 'white', bgcolor: '#2684FF33' },
+                            },
+                          }}
+                        >
+                          <ToggleButton value="grid">
+                            <Tooltip title="Grid"><GridViewIcon fontSize="small" /></Tooltip>
+                          </ToggleButton>
+                          <ToggleButton value="list">
+                            <Tooltip title="List"><ViewListIcon fontSize="small" /></Tooltip>
+                          </ToggleButton>
+                        </ToggleButtonGroup>
+                      </>
+                    )}
                     {!editMode && (
                       <Button
                         variant="outlined"
@@ -255,130 +350,226 @@ const Games = ({ authenticated, searchText }) => {
           : null}
       </>
 
-      <Grid container spacing={2}>
-        {[...filteredGames]
-          .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
-          .map((game, index) => {
-            const isSelected = selectedGames.has(game.key)
+      {gameGroups.map((grp) => (
+        <Box key={grp.key || 'all'} sx={{ mb: 3 }}>
+          {grp.label && (
+            <Typography
+              sx={{
+                fontSize: 12,
+                fontWeight: 800,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                color: '#FFFFFF88',
+                mb: 1.5,
+                mt: grp.key === '__ungrouped__' ? 2 : 0,
+              }}
+            >
+              {grp.label}
+              <Box component="span" sx={{ color: '#FFFFFF44', ml: 1, fontWeight: 600 }}>
+                {grp.games.length}
+              </Box>
+            </Typography>
+          )}
 
-            return (
-              <Grid item xs={12} sm={6} md={4} key={game.id}>
-                <motion.div
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, delay: index * 0.05 }}
-                >
+          {viewMode === 'list' ? (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+              {grp.games.map((game) => {
+                const isSelected = selectedGames.has(game.key)
+                return (
                   <Box
+                    key={game.id}
                     onClick={() => handleGameClick(game.key)}
                     sx={{
-                      position: 'relative',
-                      height: 170,
-                      borderRadius: 2,
-                      overflow: 'hidden',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1.5,
+                      p: 1,
+                      borderRadius: '8px',
                       cursor: 'pointer',
-                      transition: 'transform 0.2s ease, box-shadow 0.2s ease, border 0.2s ease',
-                      border: isSelected ? '3px solid' : '3px solid transparent',
-                      borderColor: isSelected ? 'primary.main' : 'transparent',
-                      '&:hover': {
-                        transform: 'scale(1.04)',
-                        boxShadow: '0 8px 24px #00000080',
-                      },
+                      bgcolor: isSelected ? '#2684FF22' : 'transparent',
+                      border: '1px solid',
+                      borderColor: isSelected ? '#2684FF66' : '#FFFFFF10',
+                      '&:hover': { bgcolor: '#FFFFFF0A' },
                     }}
                   >
-                    {/* Checkbox for edit mode */}
-                    {editMode ? (
+                    {editMode && (
                       <Checkbox
                         checked={isSelected}
                         onChange={(e) => {
                           e.stopPropagation()
                           handleGameSelect(game.key)
                         }}
-                        sx={{
-                          position: 'absolute',
-                          top: 8,
-                          left: 8,
-                          zIndex: 2,
-                          color: 'white',
-                          bgcolor: '#00000080',
-                          borderRadius: '4px',
-                          '&.Mui-checked': {
-                            color: 'primary.main',
-                          },
-                        }}
-                      />
-                    ) : null}
-
-                    {/* Edit button (edit mode only) */}
-                    {editMode ? (
-                      <IconButton
-                        size="small"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (game.is_custom) setCustomDialog({ open: true, game })
-                          else setEditingGame(game)
-                        }}
-                        sx={{
-                          position: 'absolute',
-                          top: 8,
-                          right: 8,
-                          zIndex: 2,
-                          bgcolor: '#00000099',
-                          color: 'white',
-                          '&:hover': { bgcolor: '#000000D9' },
-                        }}
-                      >
-                        {game.is_custom ? <EditIcon fontSize="small" /> : <ImageIcon fontSize="small" />}
-                      </IconButton>
-                    ) : null}
-
-                    <Box sx={{ position: 'absolute', inset: 0 }}>
-                      <GameArt game={game} slot="hero" sx={{ filter: 'brightness(0.72)' }} />
-                    </Box>
-                    {game.logo_url && (
-                      <Box
-                        component="img"
-                        src={game.logo_url}
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none'
-                        }}
-                        sx={{
-                          position: 'absolute',
-                          top: '50%',
-                          left: '50%',
-                          transform: 'translate(-50%, -50%)',
-                          maxWidth: '65%',
-                          maxHeight: '65%',
-                          objectFit: 'contain',
-                          zIndex: 1,
-                        }}
+                        sx={{ p: 0.5, color: '#FFFFFF66', '&.Mui-checked': { color: 'primary.main' } }}
                       />
                     )}
-                    {game.is_custom && (
-                      <Typography
-                        sx={{
-                          position: 'absolute',
-                          bottom: 6,
-                          right: 8,
-                          zIndex: 1,
-                          fontSize: 10,
-                          fontWeight: 700,
-                          letterSpacing: '0.08em',
-                          textTransform: 'uppercase',
-                          color: 'rgba(255,255,255,0.6)',
-                          bgcolor: '#00000066',
-                          px: 0.6,
-                          borderRadius: '4px',
-                        }}
-                      >
-                        Custom
+                    <Box sx={{ width: 64, height: 36, borderRadius: '4px', overflow: 'hidden', flexShrink: 0 }}>
+                      <GameArt game={game} slot={game.banner_url ? 'banner' : 'hero'} showName={false} />
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography noWrap sx={{ fontWeight: 600, fontSize: 14, color: 'white' }}>
+                        {game.name}
+                        {game.is_custom && (
+                          <Box component="span" sx={{ ml: 1, fontSize: 10, color: '#FFFFFF55', textTransform: 'uppercase' }}>
+                            custom
+                          </Box>
+                        )}
                       </Typography>
+                      <Typography noWrap sx={{ fontSize: 12, color: '#FFFFFF66' }}>
+                        {game.series?.name ? `${game.series.name} · ` : ''}
+                        {(game.collections || []).map((c) => c.name).join(', ') || 'no collections'}
+                      </Typography>
+                    </Box>
+                    {editMode && (
+                      <>
+                        <IconButton
+                          size="small"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setOrgDialog({ open: true, game })
+                          }}
+                          sx={{ color: '#FFFFFF88' }}
+                          title="Groups"
+                        >
+                          <CategoryIcon fontSize="small" />
+                        </IconButton>
+                        <IconButton
+                          size="small"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            if (game.is_custom) setCustomDialog({ open: true, game })
+                            else setEditingGame(game)
+                          }}
+                          sx={{ color: '#FFFFFF88' }}
+                        >
+                          {game.is_custom ? <EditIcon fontSize="small" /> : <ImageIcon fontSize="small" />}
+                        </IconButton>
+                      </>
                     )}
                   </Box>
-                </motion.div>
-              </Grid>
-            )
-          })}
-      </Grid>
+                )
+              })}
+            </Box>
+          ) : (
+            <Grid container spacing={2}>
+              {grp.games.map((game, index) => {
+                const isSelected = selectedGames.has(game.key)
+                return (
+                  <Grid item xs={12} sm={6} md={4} key={game.id}>
+                    <motion.div
+                      initial={{ opacity: 0, y: 20 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.3, delay: Math.min(index, 10) * 0.04 }}
+                    >
+                      <Box
+                        onClick={() => handleGameClick(game.key)}
+                        sx={{
+                          position: 'relative',
+                          height: 170,
+                          borderRadius: 2,
+                          overflow: 'hidden',
+                          cursor: 'pointer',
+                          transition: 'transform 0.2s ease, box-shadow 0.2s ease, border 0.2s ease',
+                          border: isSelected ? '3px solid' : '3px solid transparent',
+                          borderColor: isSelected ? 'primary.main' : 'transparent',
+                          '&:hover': { transform: 'scale(1.04)', boxShadow: '0 8px 24px #00000080' },
+                        }}
+                      >
+                        {editMode && (
+                          <Checkbox
+                            checked={isSelected}
+                            onChange={(e) => {
+                              e.stopPropagation()
+                              handleGameSelect(game.key)
+                            }}
+                            sx={{
+                              position: 'absolute',
+                              top: 8,
+                              left: 8,
+                              zIndex: 2,
+                              color: 'white',
+                              bgcolor: '#00000080',
+                              borderRadius: '4px',
+                              '&.Mui-checked': { color: 'primary.main' },
+                            }}
+                          />
+                        )}
+                        {editMode && (
+                          <Box sx={{ position: 'absolute', top: 8, right: 8, zIndex: 2, display: 'flex', gap: 0.5 }}>
+                            <IconButton
+                              size="small"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setOrgDialog({ open: true, game })
+                              }}
+                              sx={{ bgcolor: '#00000099', color: 'white', '&:hover': { bgcolor: '#000000D9' } }}
+                              title="Groups"
+                            >
+                              <CategoryIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (game.is_custom) setCustomDialog({ open: true, game })
+                                else setEditingGame(game)
+                              }}
+                              sx={{ bgcolor: '#00000099', color: 'white', '&:hover': { bgcolor: '#000000D9' } }}
+                            >
+                              {game.is_custom ? <EditIcon fontSize="small" /> : <ImageIcon fontSize="small" />}
+                            </IconButton>
+                          </Box>
+                        )}
+                        <Box sx={{ position: 'absolute', inset: 0 }}>
+                          <GameArt game={game} slot="hero" sx={{ filter: 'brightness(0.72)' }} />
+                        </Box>
+                        {game.logo_url && (
+                          <Box
+                            component="img"
+                            src={game.logo_url}
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none'
+                            }}
+                            sx={{
+                              position: 'absolute',
+                              top: '50%',
+                              left: '50%',
+                              transform: 'translate(-50%, -50%)',
+                              maxWidth: '65%',
+                              maxHeight: '65%',
+                              objectFit: 'contain',
+                              zIndex: 1,
+                            }}
+                          />
+                        )}
+                        {game.is_custom && (
+                          <Typography
+                            sx={{
+                              position: 'absolute',
+                              bottom: 6,
+                              right: 8,
+                              zIndex: 1,
+                              fontSize: 10,
+                              fontWeight: 700,
+                              letterSpacing: '0.08em',
+                              textTransform: 'uppercase',
+                              color: 'rgba(255,255,255,0.6)',
+                              bgcolor: '#00000066',
+                              px: 0.6,
+                              borderRadius: '4px',
+                            }}
+                          >
+                            Custom
+                          </Typography>
+                        )}
+                      </Box>
+                    </motion.div>
+                  </Grid>
+                )
+              })}
+            </Grid>
+          )}
+        </Box>
+      ))}
 
       {/* Edit Game Assets Modal (SteamGridDB games) */}
       <EditGameAssetsModal
@@ -394,6 +585,18 @@ const Games = ({ authenticated, searchText }) => {
         game={customDialog.game}
         onClose={() => setCustomDialog({ open: false, game: null })}
         onSaved={handleCustomSaved}
+        alertHandler={setAlert}
+      />
+
+      {/* Assign series + collections */}
+      <GameOrgDialog
+        open={orgDialog.open}
+        game={orgDialog.game}
+        onClose={() => setOrgDialog({ open: false, game: null })}
+        onSaved={() => {
+          setOrgDialog({ open: false, game: null })
+          loadGames()
+        }}
         alertHandler={setAlert}
       />
 
