@@ -6,6 +6,9 @@ COPY app/client/package-lock.json ./
 COPY app/client/.env.* ./
 RUN npm ci --silent
 COPY app/client/ ./
+# nuko-build: `git describe` string (e.g. v1.7.9-3-gabc1234); baked into the SPA
+ARG BUILD_VERSION=dev
+ENV VITE_NUKO_VERSION=${BUILD_VERSION}
 RUN npm run build
 
 # FFmpeg builder stage with CUDA development tools
@@ -176,6 +179,19 @@ RUN python3.14 -m pip install --no-cache-dir --ignore-installed /app/server \
         build-essential \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* /root/.cache/pip /tmp/*
+
+# nuko-build: image provenance stamp, surfaced at GET /api/health
+ARG BUILD_SHA=dev
+ARG BUILD_REF=dev
+ARG BUILD_TIME=dev
+ARG BUILD_VERSION=dev
+ENV BUILD_SHA=${BUILD_SHA}
+ENV BUILD_REF=${BUILD_REF}
+ENV BUILD_TIME=${BUILD_TIME}
+ENV NUKO_VERSION=${BUILD_VERSION}
+LABEL org.opencontainers.image.revision=${BUILD_SHA}
+LABEL org.opencontainers.image.version=${BUILD_VERSION}
+LABEL org.opencontainers.image.source=https://github.com/NukoDesuu/fireshare
 
 ENV FLASK_APP=/app/server/fireshare:create_app()
 ENV ENVIRONMENT=production

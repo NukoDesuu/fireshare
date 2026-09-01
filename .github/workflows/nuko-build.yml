@@ -1,0 +1,118 @@
+name: nuko-build image
+
+# Builds the customized Fireshare image and pushes it to GHCR (private).
+# Full Dockerfile (NVENC/CUDA FFmpeg) — deploy host uses TRANSCODE_GPU=true.
+# amd64 only. First build is slow (~45m: compiles FFmpeg 6.1 + Python 3.14);
+# later builds reuse the GHA layer cache and are much faster.
+
+on:
+  push:
+    branches: [nuko-build]
+    paths:
+      - "app/**"
+      - "migrations/**"
+      - "Dockerfile"
+      - "entrypoint.sh"
+      - ".github/workflows/nuko-build.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Extra tag to push (in addition to latest + sha-<short>)
+        required: false
+        default: ""
+
+env:
+  REGISTRY_IMAGE: ghcr.io/nukodesuu/fireshare
+
+jobs:
+  build:
+    name: Build & push (linux/amd64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history so `git describe` can see tags
+          fetch-tags: true
+
+      - name: Fetch upstream tags
+        run: |
+          git remote add upstream https://github.com/ShaneIsrael/fireshare.git || true
+          git fetch --tags --quiet upstream
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute build metadata
+        id: meta
+        run: |
+          echo "sha_short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          # Nearest upstream tag + commits since + short sha, e.g. v1.7.9-3-gabc1234.
+          # Falls back to 0.0.0-g<sha> if no upstream tag is reachable.
+          describe="$(git describe --tags --match 'v*' --always 2>/dev/null || true)"
+          case "$describe" in
+            v*) ;;                       # got a proper tag-based describe
+            *)  describe="0.0.0-g${describe:-$(git rev-parse --short HEAD)}" ;;
+          esac
+          echo "version=${describe}" >> "$GITHUB_OUTPUT"
+          echo "Computed nuko version: ${describe}"
+
+      - name: Assemble tag list
+        id: tags
+        run: |
+          # docker tags can't contain '+'; sanitise the describe string for the tag only
+          safe_ver="$(echo '${{ steps.meta.outputs.version }}' | tr '+' '-' | tr -cd 'A-Za-z0-9._-')"
+          {
+            echo "list<<EOF"
+            echo "${REGISTRY_IMAGE}:latest"
+            echo "${REGISTRY_IMAGE}:sha-${{ steps.meta.outputs.sha_short }}"
+            [ -n "$safe_ver" ] && echo "${REGISTRY_IMAGE}:${safe_ver}"
+            if [ -n "${{ github.event.inputs.tag }}" ]; then
+              echo "${REGISTRY_IMAGE}:${{ github.event.inputs.tag }}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          build-args: |
+            BUILD_SHA=${{ steps.meta.outputs.sha_short }}
+            BUILD_REF=${{ github.ref_name }}
+            BUILD_TIME=${{ steps.meta.outputs.build_time }}
+            BUILD_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=nuko-build-amd64
+          cache-to: type=gha,mode=max,scope=nuko-build-amd64
+
+      - name: Summary
+        run: |
+          {
+            echo "### Pushed \`${{ steps.meta.outputs.version }}\`"
+            echo ""
+            echo '```'
+            echo "${{ steps.tags.outputs.list }}"
+            echo '```'
+            echo ""
+            echo "Verify on the deploy host:"
+            echo '```'
+            echo "docker inspect fireshare --format '{{.Image}}'"
+            echo "curl -s http://<host>:8080/api/health"
+            echo "# expect nuko_version: ${{ steps.meta.outputs.version }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

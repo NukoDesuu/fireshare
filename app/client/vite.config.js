@@ -34,5 +34,8 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_VERSION': JSON.stringify(process.env.npm_package_version),
     'import.meta.env.VITE_NAME': JSON.stringify(process.env.npm_package_name),
+    // nuko-build: `git describe` string injected by the Dockerfile/CI; falls back
+    // to 'dev' for a plain `npm run build` outside the image build.
+    'import.meta.env.VITE_NUKO_VERSION': JSON.stringify(process.env.VITE_NUKO_VERSION || 'dev'),
   },
 })

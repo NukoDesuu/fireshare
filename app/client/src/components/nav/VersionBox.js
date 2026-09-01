@@ -10,6 +10,12 @@ const GITHUB_URL = 'https://github.com/ShaneIsrael/fireshare'
 const ISSUES_URL = 'https://github.com/ShaneIsrael/fireshare/issues'
 const COFFEE_URL = 'https://buymeacoffee.com/shaneisrael'
 
+// nuko-build: `git describe` against upstream tags, injected at image build time.
+// 'dev' for a local build. Rendered as e.g. "nuko v1.7.9+3-gabc1234".
+const NUKO_VERSION = import.meta.env.VITE_NUKO_VERSION || 'dev'
+const nukoLabel =
+  NUKO_VERSION === 'dev' ? 'nuko dev' : `nuko ${NUKO_VERSION.replace(/^v?/, 'v').replace(/-(\d+)-g/, '+$1-g')}`
+
 const actionIconSx = {
   p: 0.75,
   color: 'rgba(194, 224, 255, 0.5)',
@@ -26,7 +32,11 @@ function VersionBox({ open, releaseNotes, onUpdateClick }) {
   if (!open)
     return (
       <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <LightTooltip arrow title={`Fireshare v${import.meta.env.VITE_VERSION}`} placement="right">
+        <LightTooltip
+          arrow
+          title={`Fireshare v${import.meta.env.VITE_VERSION} · ${nukoLabel}`}
+          placement="right"
+        >
           <Box
             sx={{
               display: 'flex',
@@ -110,18 +120,27 @@ function VersionBox({ open, releaseNotes, onUpdateClick }) {
         onClick={() => window.open(GITHUB_URL, '_blank')}
       >
         <GitHubIcon sx={{ fontSize: 16, color: 'rgba(194, 224, 255, 0.6)', flexShrink: 0 }} />
-        <Typography
-          sx={{
-            fontFamily: 'monospace',
-            fontWeight: 700,
-            fontSize: 12,
-            color: '#2684FF',
-            letterSpacing: '0.04em',
-            userSelect: 'none',
-          }}
+        <LightTooltip
+          arrow
+          title={`Upstream base: Fireshare v${import.meta.env.VITE_VERSION}`}
+          placement="top"
         >
-          v{import.meta.env.VITE_VERSION}
-        </Typography>
+          <Typography
+            sx={{
+              fontFamily: 'monospace',
+              fontWeight: 700,
+              fontSize: 12,
+              color: '#2684FF',
+              letterSpacing: '0.04em',
+              userSelect: 'none',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {nukoLabel}
+          </Typography>
+        </LightTooltip>
       </Box>
 
       {/* Divider */}

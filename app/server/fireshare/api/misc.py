@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -48,8 +49,13 @@ def _fetch_releases():
         return _release_cache['releases']
 
     try:
+        # nuko-build: keep the update check pointed at upstream so security fixes and
+        # release notes still surface. Override with UPDATE_CHECK_REPO; empty disables it.
+        update_repo = os.environ.get('UPDATE_CHECK_REPO', 'ShaneIsrael/fireshare')
+        if not update_repo:
+            return []
         response = http_requests.get(
-            'https://api.github.com/repos/ShaneIsrael/fireshare/releases',
+            f'https://api.github.com/repos/{update_repo}/releases',
             headers={'Accept': 'application/vnd.github.v3+json'},
             params={'per_page': 10},
             timeout=10
@@ -95,6 +101,23 @@ def video_metadata(video_id):
         return render_template('metadata.html', video=video.json(), domain=domain, poster_file=poster_file, password_protected=password_protected)
     else:
         return redirect('{}/watch/{}'.format(domain, video_id), code=302)
+
+
+@api.route('/api/health')
+def health():
+    """Unauthenticated build/health probe. Used to confirm which nuko-build image is running.
+
+    BUILD_SHA / BUILD_REF / BUILD_TIME are baked in at image build time by the Dockerfile.
+    A local dev run (no build args) reports 'dev' for all three.
+    """
+    return jsonify({
+        'status': 'ok',
+        'version': _get_local_version(),          # upstream base, from package.json
+        'nuko_version': os.environ.get('NUKO_VERSION', 'dev'),  # git describe vs upstream tags
+        'build_sha': os.environ.get('BUILD_SHA', 'dev'),
+        'build_ref': os.environ.get('BUILD_REF', 'dev'),
+        'build_time': os.environ.get('BUILD_TIME', 'dev'),
+    })
 
 
 @api.route('/api/config')

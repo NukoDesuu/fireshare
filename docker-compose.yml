@@ -2,7 +2,9 @@ version: "3"
 services:
   fireshare:
     container_name: fireshare
-    image: shaneisrael/fireshare:latest
+    # nuko-build: private GHCR image built by .github/workflows/nuko-build.yml
+    # `docker login ghcr.io` with a read:packages PAT is required to pull it.
+    image: ghcr.io/nukodesuu/fireshare:latest
     ports:
       - "8080:80"
     volumes:
