@@ -22,11 +22,14 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import CheckIcon from '@mui/icons-material/Check'
 import LinkIcon from '@mui/icons-material/Link'
 import LocalOfferIcon from '@mui/icons-material/LocalOffer'
+import EventIcon from '@mui/icons-material/Event'
 import VideoCards from '../components/cards/VideoCards'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
 import useTimelineLayout from '../components/ui/useTimelineLayout'
+import useTimelineAnchor from '../components/ui/useTimelineAnchor'
+import BulkDateDialog from '../components/modal/BulkDateDialog'
 import { VideoService, GameService, TagService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -75,6 +78,7 @@ const Dashboard = ({
   const [gameInput, setGameInput] = React.useState('')
   const [refreshKey, setRefreshKey] = React.useState(0)
   const [tagDialogOpen, setTagDialogOpen] = React.useState(false)
+  const [dateDialogOpen, setDateDialogOpen] = React.useState(false)
   const [allTags, setAllTags] = React.useState([])
   const [selectedTagsForBulk, setSelectedTagsForBulk] = React.useState([])
   const [tagInputValueBulk, setTagInputValueBulk] = React.useState('')
@@ -235,13 +239,7 @@ const Dashboard = ({
   const { groups, hasDates } = useMediaGroups(sortedVideos, getVideoDate)
   const showTimeline = isDateSort && hasDates && groups.length >= 2
 
-  const [scrollEl, setScrollEl] = React.useState(null)
-  const [railTop, setRailTop] = React.useState(64)
-  React.useEffect(() => {
-    const el = document.getElementById('main-scroll') || null
-    setScrollEl(el)
-    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
-  }, [])
+  const { scrollEl, railTop } = useTimelineAnchor()
 
   const tl = useTimelineLayout(showTimeline ? scrollEl : null, groups, {
     cardWidth: cardSize || 300,
@@ -492,6 +490,24 @@ const Dashboard = ({
     setSelectedTagsForBulk([])
   }
 
+  const handleBulkDateApply = async (iso) => {
+    const ids = Array.from(selectedVideos)
+    try {
+      await Promise.all(ids.map((id) => VideoService.updateDetails(id, { recorded_at: iso })))
+      setAlert({
+        open: true,
+        type: 'success',
+        message: `Set date on ${ids.length} clip${ids.length !== 1 ? 's' : ''}`,
+      })
+      fetchVideos()
+      setRefreshKey((k) => k + 1)
+      setSelectedVideos(new Set())
+      setEditMode(false)
+    } catch (err) {
+      setAlert({ open: true, type: 'error', message: err.response?.data || 'Error updating dates' })
+    }
+  }
+
   return (
     <>
       <SnackbarAlert severity={alert.type} open={alert.open} setOpen={(open) => setAlert({ ...alert, open })}>
@@ -553,6 +569,14 @@ const Dashboard = ({
                       {!isMdDown ? `Tag${selectedVideos.size > 0 ? ` (${selectedVideos.size})` : ''}` : null}
                     </OutlinedIconButton>
                     <OutlinedIconButton
+                      icon={<EventIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => setDateDialogOpen(true)}
+                      disabled={selectedVideos.size === 0}
+                      title="Set recorded date on selected"
+                    >
+                      {!isMdDown ? 'Date' : null}
+                    </OutlinedIconButton>
+                    <OutlinedIconButton
                       icon={<DeleteIcon sx={{ fontSize: 16 }} />}
                       onClick={handleDeleteClick}
                       disabled={selectedVideos.size === 0}
@@ -601,7 +625,7 @@ const Dashboard = ({
                     onVideoSelect={handleVideoSelect}
                     layout={showTimeline ? tl.layout : null}
                     onGroupMeasure={tl.recordHeight}
-                    groupHeaderOffset={8}
+                    groupHeaderOffset={railTop + 8}
                   />
                 )}
                 {!loading && showTimeline && (
@@ -800,6 +824,13 @@ const Dashboard = ({
         </DialogActions>
       </Dialog>
 
+      <BulkDateDialog
+        open={dateDialogOpen}
+        count={selectedVideos.size}
+        noun="clip"
+        onClose={() => setDateDialogOpen(false)}
+        onApply={handleBulkDateApply}
+      />
     </>
   )
 }

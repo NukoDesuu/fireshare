@@ -45,6 +45,12 @@ const service = {
   bulkRemove(tagId, videoIds) {
     return Api().post('/api/tags/bulk-remove', { tag_id: tagId, video_ids: videoIds })
   },
+  bulkAssignImages(tagId, imageIds) {
+    return Api().post('/api/tags/bulk-assign-images', { tag_id: tagId, image_ids: imageIds })
+  },
+  bulkRemoveImages(tagId, imageIds) {
+    return Api().post('/api/tags/bulk-remove-images', { tag_id: tagId, image_ids: imageIds })
+  },
 }
 
 export default service

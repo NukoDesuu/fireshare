@@ -19,15 +19,20 @@ import DeleteIcon from '@mui/icons-material/Delete'
 import CasinoIcon from '@mui/icons-material/Casino'
 import DoneAllIcon from '@mui/icons-material/DoneAll'
 import RemoveDoneIcon from '@mui/icons-material/RemoveDone'
+import LocalOfferIcon from '@mui/icons-material/LocalOffer'
+import EventIcon from '@mui/icons-material/Event'
 import Select from 'react-select'
 import ImageCards from '../components/cards/ImageCards'
 import EditImageModal from '../components/modal/EditImageModal'
-import { ImageService } from '../services'
+import BulkTagDialog from '../components/modal/BulkTagDialog'
+import BulkDateDialog from '../components/modal/BulkDateDialog'
+import { ImageService, TagService } from '../services'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
 import useTimelineLayout from '../components/ui/useTimelineLayout'
+import useTimelineAnchor from '../components/ui/useTimelineAnchor'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
@@ -56,6 +61,8 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   const [editMode, setEditMode] = React.useState(false)
   const [selectedImages, setSelectedImages] = React.useState(new Set())
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
+  const [tagDialogOpen, setTagDialogOpen] = React.useState(false)
+  const [dateDialogOpen, setDateDialogOpen] = React.useState(false)
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
 
@@ -204,13 +211,7 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   const { groups, hasDates } = useMediaGroups(finalImages, getImageDate)
   const showTimeline = !randomized && isDateSort && hasDates && groups.length >= 2
 
-  const [scrollEl, setScrollEl] = React.useState(null)
-  const [railTop, setRailTop] = React.useState(64)
-  React.useEffect(() => {
-    const el = document.getElementById('main-scroll') || null
-    setScrollEl(el)
-    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
-  }, [])
+  const { scrollEl, railTop } = useTimelineAnchor()
 
   const tl = useTimelineLayout(showTimeline ? scrollEl : null, groups, {
     cardWidth: cardSize || 300,
@@ -262,6 +263,40 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
 
   const handleDeleteClick = () => setDeleteDialogOpen(true)
   const handleDeleteCancel = () => setDeleteDialogOpen(false)
+
+  const handleBulkTagApply = async (tags) => {
+    const ids = Array.from(selectedImages)
+    try {
+      await Promise.all(tags.map((t) => TagService.bulkAssignImages(t.id, ids)))
+      setAlert({
+        open: true,
+        type: 'success',
+        message: `Tagged ${ids.length} image${ids.length !== 1 ? 's' : ''} with "${tags.map((t) => t.name).join(', ')}"`,
+      })
+      fetchImages()
+      setSelectedImages(new Set())
+      setEditMode(false)
+    } catch (err) {
+      setAlert({ open: true, type: 'error', message: err.response?.data || 'Error tagging images' })
+    }
+  }
+
+  const handleBulkDateApply = async (iso) => {
+    const ids = Array.from(selectedImages)
+    try {
+      await Promise.all(ids.map((id) => ImageService.updateDetails(id, { created_at: iso })))
+      setAlert({
+        open: true,
+        type: 'success',
+        message: `Set date on ${ids.length} image${ids.length !== 1 ? 's' : ''}`,
+      })
+      fetchImages()
+      setSelectedImages(new Set())
+      setEditMode(false)
+    } catch (err) {
+      setAlert({ open: true, type: 'error', message: err.response?.data || 'Error updating dates' })
+    }
+  }
 
   const handleDeleteConfirm = async () => {
     try {
@@ -395,6 +430,22 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                       {!isMdDown ? (allSelected ? 'Select None' : 'Select All') : null}
                     </OutlinedIconButton>
                     <OutlinedIconButton
+                      icon={<LocalOfferIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => setTagDialogOpen(true)}
+                      disabled={selectedImages.size === 0}
+                      title="Tag selected"
+                    >
+                      {!isMdDown ? `Tag${selectedImages.size > 0 ? ` (${selectedImages.size})` : ''}` : null}
+                    </OutlinedIconButton>
+                    <OutlinedIconButton
+                      icon={<EventIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => setDateDialogOpen(true)}
+                      disabled={selectedImages.size === 0}
+                      title="Set date on selected"
+                    >
+                      {!isMdDown ? 'Date' : null}
+                    </OutlinedIconButton>
+                    <OutlinedIconButton
                       icon={<DeleteIcon sx={{ fontSize: 16 }} />}
                       onClick={handleDeleteClick}
                       disabled={selectedImages.size === 0}
@@ -453,7 +504,7 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                     onImageSelect={handleImageSelect}
                     layout={showTimeline ? tl.layout : null}
                     onGroupMeasure={tl.recordHeight}
-                    groupHeaderOffset={GROUP_HEADER_OFFSET}
+                    groupHeaderOffset={railTop + GROUP_HEADER_OFFSET}
                   />
                 )}
                 {showTimeline && (
@@ -491,6 +542,21 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
           </Button>
         </DialogActions>
       </Dialog>
+
+      <BulkTagDialog
+        open={tagDialogOpen}
+        count={selectedImages.size}
+        noun="image"
+        onClose={() => setTagDialogOpen(false)}
+        onApply={handleBulkTagApply}
+      />
+      <BulkDateDialog
+        open={dateDialogOpen}
+        count={selectedImages.size}
+        noun="image"
+        onClose={() => setDateDialogOpen(false)}
+        onApply={handleBulkDateApply}
+      />
     </>
   )
 }

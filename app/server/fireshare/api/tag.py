@@ -354,3 +354,45 @@ def bulk_remove_tag():
 
     db.session.commit()
     return jsonify({"removed": removed}), 200
+
+
+@api.route('/api/tags/bulk-assign-images', methods=["POST"])
+@login_required
+def bulk_assign_tag_images():
+    data = request.json
+    if not data or not data.get('tag_id') or not data.get('image_ids'):
+        return Response(status=400, response='tag_id and image_ids are required.')
+
+    tag = db.session.get(CustomTag, data['tag_id'])
+    if not tag:
+        return Response(status=404, response='Tag not found.')
+
+    created = 0
+    for image_id in data['image_ids']:
+        existing = ImageTagLink.query.filter_by(image_id=image_id, tag_id=data['tag_id']).first()
+        if not existing:
+            db.session.add(ImageTagLink(
+                image_id=image_id,
+                tag_id=data['tag_id'],
+                created_at=datetime.utcnow(),
+            ))
+            created += 1
+
+    db.session.commit()
+    return jsonify({"created": created, "skipped": len(data['image_ids']) - created}), 200
+
+
+@api.route('/api/tags/bulk-remove-images', methods=["POST"])
+@login_required
+def bulk_remove_tag_images():
+    data = request.json
+    if not data or not data.get('tag_id') or not data.get('image_ids'):
+        return Response(status=400, response='tag_id and image_ids are required.')
+
+    removed = ImageTagLink.query.filter(
+        ImageTagLink.tag_id == data['tag_id'],
+        ImageTagLink.image_id.in_(data['image_ids'])
+    ).delete(synchronize_session=False)
+
+    db.session.commit()
+    return jsonify({"removed": removed}), 200

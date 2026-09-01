@@ -38,6 +38,7 @@ import MediaGroupHeader from '../components/ui/MediaGroupHeader'
 import TimelineGroupSection from '../components/ui/TimelineGroupSection'
 import useMediaGroups from '../common/useMediaGroups'
 import useTimelineLayout from '../components/ui/useTimelineLayout'
+import useTimelineAnchor from '../components/ui/useTimelineAnchor'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -331,13 +332,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
   )
   const showTimeline = isDateSort && hasDates && mediaGroups.length >= 2
 
-  const [scrollEl, setScrollEl] = React.useState(null)
-  const [railTop, setRailTop] = React.useState(64)
-  React.useEffect(() => {
-    const el = document.getElementById('main-scroll') || null
-    setScrollEl(el)
-    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
-  }, [])
+  const { scrollEl, railTop } = useTimelineAnchor()
   const tl = useTimelineLayout(showTimeline ? scrollEl : null, mediaGroups, {
     cardWidth: cardSize || 300,
     cardAspect: 0.86,
@@ -618,7 +613,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
                   {tl.layout.map((g) =>
                     g.live ? (
                       <TimelineGroupSection key={g.key} groupKey={g.key} onMeasure={tl.recordHeight}>
-                        <MediaGroupHeader group={g} topOffset={8} />
+                        <MediaGroupHeader group={g} topOffset={railTop + 8} />
                         <Box sx={gridSx}>{g.items.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
                       </TimelineGroupSection>
                     ) : (
