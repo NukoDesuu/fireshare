@@ -1,0 +1,13 @@
+{
+  "name": "fireshare-root",
+  "version": "1.7.9",
+  "private": true,
+  "description": "nuko-build fork — root dev-runner. The real client manifest is app/client/package.json.",
+  "scripts": {
+    "dev": "pnpm --filter fireshare dev",
+    "start": "pnpm --filter fireshare start",
+    "build": "pnpm --filter fireshare build",
+    "preview": "pnpm --filter fireshare preview",
+    "install:client": "pnpm --filter fireshare install"
+  }
+}

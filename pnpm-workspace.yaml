@@ -1,0 +1,6 @@
+packages:
+  - "app/client"
+
+# esbuild needs its postinstall to fetch the platform binary (vite/esbuild trusted).
+onlyBuiltDependencies:
+  - esbuild

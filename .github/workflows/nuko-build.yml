@@ -15,9 +15,10 @@ on:
       - "entrypoint.sh"
       - ".github/workflows/nuko-build.yml"
       # dev-tooling only — not in the image (Docker build uses npm ci):
-      - "!app/client/.npmrc"
-      - "!app/client/pnpm-lock.yaml"
-      - "!app/client/pnpm-workspace.yaml"
+      - "!.npmrc"
+      - "!pnpm-lock.yaml"
+      - "!pnpm-workspace.yaml"
+      - "!package.json"
   workflow_dispatch:
     inputs:
       tag:

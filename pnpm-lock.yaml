@@ -6,7 +6,9 @@ settings:
 
 importers:
 
-  .:
+  .: {}
+
+  app/client:
     dependencies:
       '@emotion/react':
         specifier: ^11.9.0
