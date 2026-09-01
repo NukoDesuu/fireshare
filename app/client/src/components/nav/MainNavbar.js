@@ -26,6 +26,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import SportsEsportsIcon from '@mui/icons-material/SportsEsports'
 import LocalOfferIcon from '@mui/icons-material/LocalOffer'
+import TuneIcon from '@mui/icons-material/Tune'
 import FolderOpenIcon from '@mui/icons-material/FolderOpen'
 import FolderCopyIcon from '@mui/icons-material/FolderCopy'
 import PhotoLibraryIcon from '@mui/icons-material/PhotoLibrary'
@@ -61,6 +62,7 @@ const allPages = [
   { title: 'Images', icon: <PhotoLibraryIcon />, href: '/images', private: false },
   { title: 'Games', icon: <SportsEsportsIcon />, href: '/games', private: false },
   { title: 'Tags', icon: <LocalOfferIcon />, href: '/tags', private: false },
+  { title: 'Attributes', icon: <TuneIcon />, href: '/attributes', private: true },
   { title: 'Folders', icon: <FolderCopyIcon />, href: '/folders', private: false },
   { title: 'File Manager', icon: <FolderOpenIcon />, href: '/files', private: true },
   { title: 'Settings', icon: <SettingsIcon />, href: '/settings', private: true },

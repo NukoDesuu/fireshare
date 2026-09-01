@@ -227,12 +227,13 @@ const theme = {
       },
     },
     MuiSelect: {
-      defaultProps: {
-        IconComponent: {
-          type: {},
-          compare: null,
-        },
-      },
+      // nuko-build: the old `defaultProps.IconComponent` here was a serialized
+      // React.memo() wrapper object `{ type: {}, compare: null }` instead of a
+      // component — every plain MUI <Select> crashed on open ("Element type is
+      // invalid ... MuiSelectIcon") the moment its dropdown arrow rendered.
+      // Nothing in the app used a bare <Select> (everywhere else is
+      // react-select), so this sat broken and unnoticed. Removed; MUI's
+      // default arrow icon renders fine.
       styleOverrides: {
         iconFilled: {
           top: 'calc(50% - .25em)',

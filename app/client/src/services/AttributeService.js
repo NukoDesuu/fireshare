@@ -1,0 +1,64 @@
+import Api from './Api'
+
+const service = {
+  // Field definitions
+  getFields() {
+    return Api().get('/api/attribute-fields')
+  },
+  createField(data) {
+    return Api().post('/api/attribute-fields', data)
+  },
+  updateField(key, data) {
+    return Api().put(`/api/attribute-fields/${key}`, data)
+  },
+  deleteField(key) {
+    return Api().delete(`/api/attribute-fields/${key}`)
+  },
+
+  // Per-game enable + options
+  getGameAttributes(gameKey) {
+    return Api().get(`/api/games/${gameKey}/attributes`)
+  },
+  enableGameAttribute(gameKey, fieldKey, data = {}) {
+    return Api().post(`/api/games/${gameKey}/attributes`, { field_key: fieldKey, ...data })
+  },
+  disableGameAttribute(gameKey, fieldKey) {
+    return Api().delete(`/api/games/${gameKey}/attributes/${fieldKey}`)
+  },
+  addGameOption(gameKey, fieldKey, value) {
+    return Api().post(`/api/games/${gameKey}/attributes/${fieldKey}/options`, { value })
+  },
+
+  // Global (game-independent) options, e.g. Platform
+  getFieldOptions(fieldKey, gameKey) {
+    return Api().get(`/api/attribute-fields/${fieldKey}/options`, { params: gameKey ? { game: gameKey } : {} })
+  },
+  addGlobalOption(fieldKey, value) {
+    return Api().post(`/api/attribute-fields/${fieldKey}/options`, { value })
+  },
+
+  updateOption(optionId, data) {
+    return Api().put(`/api/attribute-options/${optionId}`, data)
+  },
+  deleteOption(optionId) {
+    return Api().delete(`/api/attribute-options/${optionId}`)
+  },
+
+  // Overview
+  getOverview() {
+    return Api().get('/api/attributes/overview')
+  },
+
+  // Values on media
+  getMediaAttributes(mediaType, id) {
+    return Api().get(`/api/media/${mediaType}/${id}/attributes`)
+  },
+  setMediaAttributes(mediaType, id, values) {
+    return Api().put(`/api/media/${mediaType}/${id}/attributes`, { values })
+  },
+  bulkSetAttributes(mediaType, ids, values) {
+    return Api().post('/api/attributes/bulk', { media_type: mediaType, ids, values })
+  },
+}
+
+export default service

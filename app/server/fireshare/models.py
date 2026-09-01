@@ -543,3 +543,134 @@ class TranscodeJob(db.Model):
     def __repr__(self):
         return "<TranscodeJob id={} video_id={} status={}>".format(self.id, self.video_id, self.status)
 
+
+# ---------------------------------------------------------------------------
+# Typed attributes  (user-defined structured facets on videos + images)
+# ---------------------------------------------------------------------------
+
+ATTR_TYPES = ('text', 'number', 'enum', 'rating')
+
+
+class AttributeField(db.Model):
+    """A user-defined field. Nothing about specific games/maps is hardcoded —
+    the user creates every field. `parent_key` drives the hierarchy: 'game'
+    (the built-in game link), another field's key, or NULL (always available)."""
+    __tablename__ = "attribute_field"
+
+    id          = db.Column(db.Integer, primary_key=True)
+    key         = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    label       = db.Column(db.String(64), nullable=False)
+    type        = db.Column(db.String(16), nullable=False)   # ATTR_TYPES
+    parent_key  = db.Column(db.String(32), nullable=True)    # 'game' | field key | None
+    rating_max  = db.Column(db.Integer, nullable=True)       # for type='rating'
+    multi       = db.Column(db.Boolean, nullable=False, default=True, server_default='1')  # enum multi-select
+    sort_order  = db.Column(db.Integer, nullable=False, default=0)
+    created_at  = db.Column(db.DateTime())
+    updated_at  = db.Column(db.DateTime())
+
+    def json(self):
+        return {
+            "id": self.id,
+            "key": self.key,
+            "label": self.label,
+            "type": self.type,
+            "parent_key": self.parent_key,
+            "rating_max": self.rating_max,
+            "multi": bool(self.multi),
+            "sort_order": self.sort_order,
+        }
+
+    def __repr__(self):
+        return "<AttributeField {} ({})>".format(self.key, self.type)
+
+
+class GameAttribute(db.Model):
+    """Which fields apply to a game, plus per-game label/unit overrides."""
+    __tablename__ = "game_attribute"
+    __table_args__ = (db.UniqueConstraint("game_id", "field_key"),)
+
+    id          = db.Column(db.Integer, primary_key=True)
+    game_id     = db.Column(db.Integer, db.ForeignKey("game_metadata.id"), nullable=False, index=True)
+    field_key   = db.Column(db.String(32), db.ForeignKey("attribute_field.key"), nullable=False, index=True)
+    label       = db.Column(db.String(64), nullable=True)   # override
+    unit        = db.Column(db.String(16), nullable=True)
+    sort_order  = db.Column(db.Integer, nullable=False, default=0)
+
+    field       = db.relationship("AttributeField")
+
+    def json(self):
+        f = self.field.json() if self.field else {}
+        return {
+            **f,
+            "game_id": self.game_id,
+            "label": self.label or f.get("label"),
+            "unit": self.unit,
+            "sort_order": self.sort_order,
+        }
+
+
+class AttributeOption(db.Model):
+    """An enum value. Scoped per (game, field); game_id NULL = a global option
+    list (used by enum fields whose parent isn't 'game', e.g. platform)."""
+    __tablename__ = "attribute_option"
+    __table_args__ = (db.UniqueConstraint("game_id", "field_key", "value"),)
+
+    id          = db.Column(db.Integer, primary_key=True)
+    game_id     = db.Column(db.Integer, db.ForeignKey("game_metadata.id"), nullable=True, index=True)
+    field_key   = db.Column(db.String(32), db.ForeignKey("attribute_field.key"), nullable=False, index=True)
+    value       = db.Column(db.String(128), nullable=False)
+    sort_order  = db.Column(db.Integer, nullable=False, default=0)
+
+    def json(self):
+        return {
+            "id": self.id,
+            "game_id": self.game_id,
+            "field_key": self.field_key,
+            "value": self.value,
+            "sort_order": self.sort_order,
+        }
+
+
+class MediaAttribute(db.Model):
+    """A non-enum value on one media item. Enum values live in
+    MediaAttributeOption (multi-select)."""
+    __tablename__ = "media_attribute"
+    __table_args__ = (
+        db.UniqueConstraint("media_type", "media_id", "field_key"),
+        db.Index("ix_media_attr_field_number", "field_key", "value_number"),
+    )
+
+    id           = db.Column(db.Integer, primary_key=True)
+    media_type   = db.Column(db.String(8), nullable=False)   # 'video' | 'image'
+    media_id     = db.Column(db.String(32), nullable=False, index=True)
+    field_key    = db.Column(db.String(32), db.ForeignKey("attribute_field.key"), nullable=False, index=True)
+    value_text   = db.Column(db.String(256), nullable=True)
+    value_number = db.Column(db.Float, nullable=True)
+    created_at   = db.Column(db.DateTime())
+    updated_at   = db.Column(db.DateTime())
+
+    def json(self):
+        return {
+            "field_key": self.field_key,
+            "value_text": self.value_text,
+            "value_number": self.value_number,
+        }
+
+
+class MediaAttributeOption(db.Model):
+    """An enum value on one media item (many per field allowed)."""
+    __tablename__ = "media_attribute_option"
+    __table_args__ = (
+        db.UniqueConstraint("media_type", "media_id", "option_id"),
+        db.Index("ix_media_attr_opt_field", "field_key", "option_id"),
+        db.Index("ix_media_attr_opt_media", "media_type", "media_id"),
+    )
+
+    id          = db.Column(db.Integer, primary_key=True)
+    media_type  = db.Column(db.String(8), nullable=False)
+    media_id    = db.Column(db.String(32), nullable=False)
+    field_key   = db.Column(db.String(32), db.ForeignKey("attribute_field.key"), nullable=False)
+    option_id   = db.Column(db.Integer, db.ForeignKey("attribute_option.id"), nullable=False)
+
+    option      = db.relationship("AttributeOption")
+

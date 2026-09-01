@@ -15,6 +15,7 @@ import Folders from './views/Folders'
 import FolderView from './views/FolderView'
 import Tags from './views/Tags'
 import TagVideos from './views/TagVideos'
+import Attributes from './views/Attributes'
 import FileManager from './views/FileManager'
 import darkTheme from './common/darkTheme'
 import { ConfigService } from './services'
@@ -145,6 +146,16 @@ export default function App() {
                 <AuthWrapper>
                   <MainNavbar page="/tags" collapsed={!drawerOpen} styleToggle searchable mainPadding={0}>
                     <TagVideos />
+                  </MainNavbar>
+                </AuthWrapper>
+              }
+            />
+            <Route
+              path="/attributes"
+              element={
+                <AuthWrapper>
+                  <MainNavbar page="/attributes" collapsed={!drawerOpen} searchable searchPlaceholder="Search fields...">
+                    <Attributes />
                   </MainNavbar>
                 </AuthWrapper>
               }
