@@ -33,6 +33,10 @@ import GameVideosHeader from '../components/game/GameVideosHeader'
 import GameSearch from '../components/game/GameSearch'
 import MediaTypeToggle from '../components/ui/MediaTypeToggle'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
+import TimelineScrubber from '../components/ui/TimelineScrubber'
+import MediaGroupHeader from '../components/ui/MediaGroupHeader'
+import useMediaGroups from '../common/useMediaGroups'
+import useActiveGroup from '../components/ui/useActiveGroup'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -319,6 +323,41 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
     return () => observer.disconnect()
   }, [sortedMedia.length])
 
+  // ── Timeline scrubber ──────────────────────────────────────────────────────
+  const isDateSort = sortOrder.value === 'newest' || sortOrder.value === 'oldest'
+  const { groups: mediaGroups, hasDates } = useMediaGroups(sortedMedia, (m) =>
+    m.type === 'video' ? m.item.recorded_at : m.item.created_at,
+  )
+  const showTimeline = isDateSort && hasDates && sortedMedia.length >= 30 && mediaGroups.length >= 2
+  const groupKeys = React.useMemo(() => mediaGroups.map((g) => g.key), [mediaGroups])
+
+  const [scrollEl, setScrollEl] = React.useState(null)
+  const [railTop, setRailTop] = React.useState(64)
+  React.useEffect(() => {
+    const el = document.getElementById('main-scroll') || null
+    setScrollEl(el)
+    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
+  }, [])
+  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
+    showTimeline ? scrollEl : null,
+    groupKeys,
+  )
+  const handleSeek = React.useCallback(
+    (groupKey) => {
+      const el = scrollEl?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
+      if (!el) return
+      const g = mediaGroups.find((x) => x.key === groupKey)
+      if (g && g.startIndex >= visibleCount) {
+        setVisibleCount(Math.min(sortedMedia.length, g.startIndex + g.count))
+      }
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      suppressWhile(700)
+      setActiveKey(groupKey)
+      requestAnimationFrame(() => el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' }))
+    },
+    [scrollEl, mediaGroups, visibleCount, sortedMedia.length, suppressWhile, setActiveKey],
+  )
+
   const totalSelected = selectedVideos.size + selectedImages.size
 
   const allMediaSelected = sortedMedia.length > 0 && totalSelected === sortedMedia.length
@@ -538,14 +577,13 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
             <Typography sx={{ fontWeight: 700, fontSize: 20, color: 'white' }}>No media found</Typography>
           </Box>
         ) : (
-          <Box
-            sx={{
+          (() => {
+            const gridSx = {
               display: 'grid',
               gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${cardSize}px), 1fr))`,
               gap: 2,
-            }}
-          >
-            {sortedMedia.slice(0, visibleCount).map((media, index) => (
+            }
+            const renderMedia = (media, index) => (
               <motion.div
                 key={media.type === 'video' ? `v-${media.item.video_id}` : `i-${media.item.image_id}`}
                 initial={{ opacity: 0, y: 20 }}
@@ -585,11 +623,45 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
                   />
                 )}
               </motion.div>
-            ))}
-          </Box>
+            )
+
+            if (showTimeline) {
+              return (
+                <Box sx={{ pr: { xs: '20px', sm: '32px' } }}>
+                  {mediaGroups.map((g) => {
+                    if (g.startIndex >= visibleCount) return null
+                    const shown = g.items.slice(0, Math.max(0, visibleCount - g.startIndex))
+                    return (
+                      <Box
+                        key={g.key}
+                        component="section"
+                        data-group-key={g.key}
+                        sx={{ scrollMarginTop: '8px' }}
+                      >
+                        <MediaGroupHeader group={g} topOffset={8} />
+                        <Box sx={gridSx}>{shown.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
+                      </Box>
+                    )
+                  })}
+                </Box>
+              )
+            }
+
+            return <Box sx={gridSx}>{sortedMedia.slice(0, visibleCount).map(renderMedia)}</Box>
+          })()
         )}
         <div ref={sentinelRef} style={{ height: 1 }} />
       </Box>
+
+      {showTimeline && (
+        <TimelineScrubber
+          groups={mediaGroups}
+          totalItems={sortedMedia.length}
+          activeKey={activeKey}
+          onSeek={handleSeek}
+          topOffset={railTop}
+        />
+      )}
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>

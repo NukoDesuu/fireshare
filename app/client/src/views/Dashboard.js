@@ -24,6 +24,9 @@ import LinkIcon from '@mui/icons-material/Link'
 import LocalOfferIcon from '@mui/icons-material/LocalOffer'
 import VideoCards from '../components/cards/VideoCards'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
+import TimelineScrubber from '../components/ui/TimelineScrubber'
+import useMediaGroups from '../common/useMediaGroups'
+import useActiveGroup from '../components/ui/useActiveGroup'
 import { VideoService, GameService, TagService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -34,6 +37,8 @@ import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
 import { SORT_OPTIONS } from '../common/constants'
 import { inputSx, dialogPaperSx, dialogTitleSx } from '../common/modalStyles'
+
+const getVideoDate = (v) => v?.recorded_at || null
 
 const Dashboard = ({
   authenticated,
@@ -224,6 +229,37 @@ const Dashboard = ({
       }
     })
   }, [displayVideos, dateSortOrder])
+
+  // ── Timeline scrubber ──────────────────────────────────────────────────────
+  const isDateSort = dateSortOrder.value === 'newest' || dateSortOrder.value === 'oldest'
+  const { groups, hasDates } = useMediaGroups(sortedVideos, getVideoDate)
+  const showTimeline = isDateSort && hasDates && sortedVideos.length >= 30 && groups.length >= 2
+  const groupKeys = React.useMemo(() => groups.map((g) => g.key), [groups])
+
+  const [scrollEl, setScrollEl] = React.useState(null)
+  const [railTop, setRailTop] = React.useState(64)
+  React.useEffect(() => {
+    const el = document.getElementById('main-scroll') || null
+    setScrollEl(el)
+    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
+  }, [])
+
+  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
+    showTimeline ? scrollEl : null,
+    groupKeys,
+  )
+
+  const handleSeek = React.useCallback(
+    (groupKey) => {
+      const el = scrollEl?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
+      if (!el) return
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      suppressWhile(700)
+      setActiveKey(groupKey)
+      el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+    },
+    [scrollEl, suppressWhile, setActiveKey],
+  )
 
   const handleEditModeToggle = () => {
     setEditMode(!editMode)
@@ -574,6 +610,17 @@ const Dashboard = ({
                     editMode={editMode}
                     selectedVideos={selectedVideos}
                     onVideoSelect={handleVideoSelect}
+                    groups={showTimeline ? groups : null}
+                    groupHeaderOffset={8}
+                  />
+                )}
+                {!loading && showTimeline && (
+                  <TimelineScrubber
+                    groups={groups}
+                    totalItems={sortedVideos.length}
+                    activeKey={activeKey}
+                    onSeek={handleSeek}
+                    topOffset={railTop}
                   />
                 )}
               </Box>

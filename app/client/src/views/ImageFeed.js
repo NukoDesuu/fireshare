@@ -25,10 +25,16 @@ import EditImageModal from '../components/modal/EditImageModal'
 import { ImageService } from '../services'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
+import TimelineScrubber from '../components/ui/TimelineScrubber'
+import useMediaGroups from '../common/useMediaGroups'
+import useActiveGroup from '../components/ui/useActiveGroup'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
 import { SORT_OPTIONS } from '../common/constants'
+
+const getImageDate = (img) => img?.created_at || null
+const GROUP_HEADER_OFFSET = 8
 
 const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, onImageFoldersLoaded, onImageFolderChange, showFolderDropdown, uploadTick }) => {
   const [images, setImages] = React.useState([])
@@ -192,6 +198,40 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   }, [displayImages, sortOrder])
 
   const finalImages = randomized ? randomizedImages : sortedImages
+
+  // ── Timeline scrubber ──────────────────────────────────────────────────────
+  const isDateSort = sortOrder.value === 'newest' || sortOrder.value === 'oldest'
+  const timelineOn = !randomized && isDateSort && finalImages.length >= 30
+  const { groups, hasDates } = useMediaGroups(finalImages, getImageDate)
+  const showTimeline = timelineOn && hasDates && groups.length >= 2
+  const groupKeys = React.useMemo(() => groups.map((g) => g.key), [groups])
+
+  const [scrollEl, setScrollEl] = React.useState(null)
+  const [railTop, setRailTop] = React.useState(64)
+  React.useEffect(() => {
+    const el = document.getElementById('main-scroll') || null
+    setScrollEl(el)
+    if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
+  }, [])
+  const scrollElRef = React.useRef(null)
+  scrollElRef.current = scrollEl
+
+  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
+    showTimeline ? scrollEl : null,
+    groupKeys,
+  )
+
+  const handleSeek = React.useCallback(
+    (groupKey) => {
+      const el = scrollElRef.current?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
+      if (!el) return
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      suppressWhile(700)
+      setActiveKey(groupKey)
+      el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+    },
+    [suppressWhile, setActiveKey],
+  )
 
   const handleSortChange = (option) => {
     setSortOrder(option)
@@ -425,6 +465,18 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                     editMode={editMode}
                     selectedImages={selectedImages}
                     onImageSelect={handleImageSelect}
+                    groups={showTimeline ? groups : null}
+                    groupHeaderOffset={GROUP_HEADER_OFFSET}
+                  />
+                )}
+                {showTimeline && (
+                  <TimelineScrubber
+                    groups={groups}
+                    totalItems={finalImages.length}
+                    activeKey={activeKey}
+                    onSeek={handleSeek}
+                    topOffset={railTop}
+                    bottomOffset={0}
                   />
                 )}
               </Box>

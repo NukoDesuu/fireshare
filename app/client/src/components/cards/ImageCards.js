@@ -5,6 +5,7 @@ import SnackbarAlert from '../alert/SnackbarAlert'
 import ImageIcon from '@mui/icons-material/Image'
 import SensorsIcon from '@mui/icons-material/Sensors'
 import MasonryImageCard from './MasonryImageCard'
+import MediaGroupHeader from '../ui/MediaGroupHeader'
 import { ImageService } from '../../services'
 
 // Stable per-image delay derived from image ID so it doesn't change across re-renders
@@ -123,6 +124,36 @@ const LazyImageCard = ({
   )
 }
 
+const MasonryBlock = ({
+  items,
+  columnCount,
+  listVersion,
+  editMode,
+  onImageSelect,
+  openImage,
+  memoizedHandleAlert,
+  authenticated,
+  handleDelete,
+  selectedImages,
+}) => (
+  <Box sx={{ columnCount, columnGap: '8px' }}>
+    {items.map((img) => (
+      <LazyImageCard
+        key={img.image_id}
+        img={img}
+        listVersion={listVersion}
+        openImageHandler={() => (editMode ? onImageSelect?.(img.image_id) : openImage(img))}
+        alertHandler={memoizedHandleAlert}
+        authenticated={authenticated}
+        onRemoveFromView={handleDelete}
+        editMode={editMode}
+        selected={selectedImages?.has(img.image_id)}
+        onSelect={onImageSelect}
+      />
+    ))}
+  </Box>
+)
+
 const ImageCards = React.memo(
   ({
     images,
@@ -134,6 +165,8 @@ const ImageCards = React.memo(
     editMode = false,
     selectedImages,
     onImageSelect,
+    groups = null, // when provided, render grouped with sticky headers
+    groupHeaderOffset = 0,
   }) => {
     const [imgs, setImages] = React.useState(images || [])
     const [alert, setAlert] = React.useState({ open: false })
@@ -251,14 +284,33 @@ const ImageCards = React.memo(
         </SnackbarAlert>
 
         {imgs.length === 0 && EMPTY_STATE()}
-        {imgs.length > 0 && (
-          <Box
-            ref={containerRef}
-            sx={{
-              columnCount: columnCount,
-              columnGap: '8px',
-            }}
-          >
+
+        {/* Grouped (timeline) render */}
+        {imgs.length > 0 && groups && groups.length > 0 && (
+          <Box ref={containerRef} sx={{ pr: { xs: '20px', sm: '32px' } }}>
+            {groups.map((g) => (
+              <Box key={g.key} component="section" data-group-key={g.key} sx={{ scrollMarginTop: `${groupHeaderOffset}px` }}>
+                <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
+                <MasonryBlock
+                  items={g.items}
+                  columnCount={columnCount}
+                  listVersion={listVersion}
+                  editMode={editMode}
+                  onImageSelect={onImageSelect}
+                  openImage={openImage}
+                  memoizedHandleAlert={memoizedHandleAlert}
+                  authenticated={authenticated}
+                  handleDelete={handleDelete}
+                  selectedImages={selectedImages}
+                />
+              </Box>
+            ))}
+          </Box>
+        )}
+
+        {/* Flat render */}
+        {imgs.length > 0 && !(groups && groups.length > 0) && (
+          <Box ref={containerRef} sx={{ columnCount, columnGap: '8px' }}>
             {imgs.map((img) => (
               <LazyImageCard
                 key={img.image_id}

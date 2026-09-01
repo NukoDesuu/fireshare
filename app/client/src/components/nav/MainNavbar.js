@@ -773,6 +773,7 @@ function MainNavbar({
       )}
       <Box
         component="main"
+        id="main-scroll"
         sx={{
           flexGrow: 1,
           minHeight: 0,

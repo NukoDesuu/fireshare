@@ -1,0 +1,82 @@
+import React from 'react'
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+export const NO_DATE_KEY = 'no-date'
+
+/**
+ * Pull a naive Y-M-D out of a date value without any timezone math. Dates in this
+ * app are stored as naive local ISO strings (see the modal DateField comments),
+ * so we just slice the string rather than round-tripping through Date().
+ * Returns { year, month } (month 1-12) or null.
+ */
+const parseYearMonth = (val) => {
+  if (!val) return null
+  const s = String(val)
+  const m = s.match(/^(\d{4})-(\d{2})/)
+  if (!m) {
+    const d = new Date(s)
+    if (Number.isNaN(d.getTime())) return null
+    return { year: d.getFullYear(), month: d.getMonth() + 1 }
+  }
+  return { year: Number(m[1]), month: Number(m[2]) }
+}
+
+/**
+ * Group an already-sorted list of media into month buckets.
+ *
+ * @param {Array} items    - the list, ALREADY sorted the way it will render
+ * @param {(item) => string|null} getDate - date accessor
+ * @returns {{
+ *   groups: Array<{ key, label, year, month, items, startIndex, count, isFirstOfYear }>,
+ *   groupKeyOfIndex: (i: number) => string,
+ *   hasDates: boolean,
+ * }}
+ */
+export default function useMediaGroups(items, getDate) {
+  return React.useMemo(() => {
+    const list = Array.isArray(items) ? items : []
+    const groups = []
+    let cur = null
+    let seenYear = null
+    let anyDated = false
+
+    list.forEach((item, index) => {
+      const ym = parseYearMonth(getDate(item))
+      const key = ym ? `${ym.year}-${String(ym.month).padStart(2, '0')}` : NO_DATE_KEY
+      if (ym) anyDated = true
+
+      if (!cur || cur.key !== key) {
+        const isFirstOfYear = ym ? ym.year !== seenYear : false
+        if (ym) seenYear = ym.year
+        cur = {
+          key,
+          label: ym ? `${MONTH_NAMES[ym.month - 1]} ${ym.year}` : 'No date',
+          year: ym ? ym.year : null,
+          month: ym ? ym.month : null,
+          items: [],
+          startIndex: index,
+          count: 0,
+          isFirstOfYear,
+        }
+        groups.push(cur)
+      }
+      cur.items.push(item)
+      cur.count += 1
+    })
+
+    const indexToKey = []
+    groups.forEach((g) => {
+      for (let i = 0; i < g.count; i += 1) indexToKey[g.startIndex + i] = g.key
+    })
+
+    return {
+      groups,
+      groupKeyOfIndex: (i) => indexToKey[i] ?? (groups[0]?.key ?? NO_DATE_KEY),
+      hasDates: anyDated,
+    }
+  }, [items, getDate])
+}

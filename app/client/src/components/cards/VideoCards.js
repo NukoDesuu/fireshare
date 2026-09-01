@@ -7,6 +7,7 @@ import SensorsIcon from '@mui/icons-material/Sensors'
 import OndemandVideoIcon from '@mui/icons-material/OndemandVideo'
 import { VideoService } from '../../services'
 import CompactVideoCard from './CompactVideoCard'
+import MediaGroupHeader from '../ui/MediaGroupHeader'
 
 const PAGE_SIZE = 48
 
@@ -20,6 +21,8 @@ const VideoCards = ({
   selectedVideos = new Set(),
   onVideoSelect,
   removeOnMove = false,
+  groups = null,
+  groupHeaderOffset = 0,
 }) => {
   const [vids, setVideos] = React.useState(videos)
   const [alert, setAlert] = React.useState({ open: false })
@@ -166,17 +169,17 @@ const VideoCards = ({
       </SnackbarAlert>
 
       {(!vids || vids.length === 0) && EMPTY_STATE()}
+
       {vids && vids.length !== 0 && (
         <>
-          <Box
-            sx={{
+          {(() => {
+            const gridSx = {
               display: 'grid',
               width: '100%',
               gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${size}px), 1fr))`,
               gap: 2,
-            }}
-          >
-            {vids.slice(0, visibleCount).map((v, index) => (
+            }
+            const renderCard = (v, index) => (
               <motion.div
                 key={v.path + v.video_id}
                 initial={{ opacity: 0, y: 20 }}
@@ -195,8 +198,33 @@ const VideoCards = ({
                   removeOnMove={removeOnMove}
                 />
               </motion.div>
-            ))}
-          </Box>
+            )
+
+            if (groups && groups.length > 0) {
+              return (
+                <Box sx={{ pr: { xs: '20px', sm: '32px' } }}>
+                  {groups.map((g) => {
+                    // reveal groups up to the incremental window
+                    if (g.startIndex >= visibleCount) return null
+                    const shown = g.items.slice(0, Math.max(0, visibleCount - g.startIndex))
+                    return (
+                      <Box
+                        key={g.key}
+                        component="section"
+                        data-group-key={g.key}
+                        sx={{ scrollMarginTop: `${groupHeaderOffset}px` }}
+                      >
+                        <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
+                        <Box sx={gridSx}>{shown.map((v, i) => renderCard(v, g.startIndex + i))}</Box>
+                      </Box>
+                    )
+                  })}
+                </Box>
+              )
+            }
+
+            return <Box sx={gridSx}>{vids.slice(0, visibleCount).map(renderCard)}</Box>
+          })()}
           <div ref={sentinelRef} style={{ height: 1 }} />
         </>
       )}
