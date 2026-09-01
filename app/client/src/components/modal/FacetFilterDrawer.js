@@ -192,7 +192,7 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
                 return (
                   <Chip
                     key={g.key}
-                    label={c != null ? `${g.name} ${c}` : g.name}
+                    label={c != null ? `${g.name} (${c})` : g.name}
                     size="small"
                     onClick={() => toggleInList('game_keys', g.key)}
                     sx={{
@@ -335,7 +335,7 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
                   return (
                     <Chip
                       key={o.id}
-                      label={c != null ? `${o.value} ${c}` : o.value}
+                      label={c != null ? `${o.value} (${c})` : o.value}
                       size="small"
                       onClick={() => setAttrEnum(field.key, o.id)}
                       sx={{
