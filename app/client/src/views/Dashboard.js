@@ -26,7 +26,7 @@ import VideoCards from '../components/cards/VideoCards'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
-import useActiveGroup from '../components/ui/useActiveGroup'
+import useTimelineGeometry from '../components/ui/useTimelineGeometry'
 import { VideoService, GameService, TagService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -233,8 +233,7 @@ const Dashboard = ({
   // ── Timeline scrubber ──────────────────────────────────────────────────────
   const isDateSort = dateSortOrder.value === 'newest' || dateSortOrder.value === 'oldest'
   const { groups, hasDates } = useMediaGroups(sortedVideos, getVideoDate)
-  const showTimeline = isDateSort && hasDates && sortedVideos.length >= 30 && groups.length >= 2
-  const groupKeys = React.useMemo(() => groups.map((g) => g.key), [groups])
+  const showTimeline = isDateSort && hasDates && groups.length >= 2
 
   const [scrollEl, setScrollEl] = React.useState(null)
   const [railTop, setRailTop] = React.useState(64)
@@ -244,22 +243,11 @@ const Dashboard = ({
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
 
-  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
-    showTimeline ? scrollEl : null,
-    groupKeys,
-  )
-
-  const handleSeek = React.useCallback(
-    (groupKey) => {
-      const el = scrollEl?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
-      if (!el) return
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      suppressWhile(700)
-      setActiveKey(groupKey)
-      el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
-    },
-    [scrollEl, suppressWhile, setActiveKey],
-  )
+  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, groups, [
+    sortedVideos,
+    cardSize,
+    showTimeline,
+  ])
 
   const handleEditModeToggle = () => {
     setEditMode(!editMode)
@@ -616,10 +604,11 @@ const Dashboard = ({
                 )}
                 {!loading && showTimeline && (
                   <TimelineScrubber
-                    groups={groups}
-                    totalItems={sortedVideos.length}
-                    activeKey={activeKey}
-                    onSeek={handleSeek}
+                    scrollEl={scrollEl}
+                    segments={geo.segments}
+                    contentHeight={geo.contentHeight}
+                    maxScroll={geo.maxScroll}
+                    scrollTop={geo.scrollTop}
                     topOffset={railTop}
                   />
                 )}

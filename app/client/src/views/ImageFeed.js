@@ -27,7 +27,7 @@ import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
-import useActiveGroup from '../components/ui/useActiveGroup'
+import useTimelineGeometry from '../components/ui/useTimelineGeometry'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
@@ -201,10 +201,8 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
 
   // ── Timeline scrubber ──────────────────────────────────────────────────────
   const isDateSort = sortOrder.value === 'newest' || sortOrder.value === 'oldest'
-  const timelineOn = !randomized && isDateSort && finalImages.length >= 30
   const { groups, hasDates } = useMediaGroups(finalImages, getImageDate)
-  const showTimeline = timelineOn && hasDates && groups.length >= 2
-  const groupKeys = React.useMemo(() => groups.map((g) => g.key), [groups])
+  const showTimeline = !randomized && isDateSort && hasDates && groups.length >= 2
 
   const [scrollEl, setScrollEl] = React.useState(null)
   const [railTop, setRailTop] = React.useState(64)
@@ -213,25 +211,12 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
     setScrollEl(el)
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
-  const scrollElRef = React.useRef(null)
-  scrollElRef.current = scrollEl
 
-  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
-    showTimeline ? scrollEl : null,
-    groupKeys,
-  )
-
-  const handleSeek = React.useCallback(
-    (groupKey) => {
-      const el = scrollElRef.current?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
-      if (!el) return
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      suppressWhile(700)
-      setActiveKey(groupKey)
-      el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
-    },
-    [suppressWhile, setActiveKey],
-  )
+  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, groups, [
+    finalImages,
+    cardSize,
+    showTimeline,
+  ])
 
   const handleSortChange = (option) => {
     setSortOrder(option)
@@ -471,10 +456,11 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                 )}
                 {showTimeline && (
                   <TimelineScrubber
-                    groups={groups}
-                    totalItems={finalImages.length}
-                    activeKey={activeKey}
-                    onSeek={handleSeek}
+                    scrollEl={scrollEl}
+                    segments={geo.segments}
+                    contentHeight={geo.contentHeight}
+                    maxScroll={geo.maxScroll}
+                    scrollTop={geo.scrollTop}
                     topOffset={railTop}
                     bottomOffset={0}
                   />

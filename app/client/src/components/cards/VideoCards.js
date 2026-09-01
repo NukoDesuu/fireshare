@@ -201,24 +201,17 @@ const VideoCards = ({
             )
 
             if (groups && groups.length > 0) {
+              // Grouped/timeline mode: render every section in full so the
+              // scrubber can measure real heights. CompactVideoCard lazy-loads
+              // its poster/preview on its own, so this stays acceptable.
               return (
-                <Box sx={{ pr: { xs: '20px', sm: '32px' } }}>
-                  {groups.map((g) => {
-                    // reveal groups up to the incremental window
-                    if (g.startIndex >= visibleCount) return null
-                    const shown = g.items.slice(0, Math.max(0, visibleCount - g.startIndex))
-                    return (
-                      <Box
-                        key={g.key}
-                        component="section"
-                        data-group-key={g.key}
-                        sx={{ scrollMarginTop: `${groupHeaderOffset}px` }}
-                      >
-                        <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
-                        <Box sx={gridSx}>{shown.map((v, i) => renderCard(v, g.startIndex + i))}</Box>
-                      </Box>
-                    )
-                  })}
+                <Box data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
+                  {groups.map((g) => (
+                    <Box key={g.key} component="section" data-group-key={g.key}>
+                      <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
+                      <Box sx={gridSx}>{g.items.map((v, i) => renderCard(v, g.startIndex + i))}</Box>
+                    </Box>
+                  ))}
                 </Box>
               )
             }

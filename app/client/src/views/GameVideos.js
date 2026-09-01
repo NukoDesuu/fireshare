@@ -36,7 +36,7 @@ import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import MediaGroupHeader from '../components/ui/MediaGroupHeader'
 import useMediaGroups from '../common/useMediaGroups'
-import useActiveGroup from '../components/ui/useActiveGroup'
+import useTimelineGeometry from '../components/ui/useTimelineGeometry'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -328,8 +328,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
   const { groups: mediaGroups, hasDates } = useMediaGroups(sortedMedia, (m) =>
     m.type === 'video' ? m.item.recorded_at : m.item.created_at,
   )
-  const showTimeline = isDateSort && hasDates && sortedMedia.length >= 30 && mediaGroups.length >= 2
-  const groupKeys = React.useMemo(() => mediaGroups.map((g) => g.key), [mediaGroups])
+  const showTimeline = isDateSort && hasDates && mediaGroups.length >= 2
 
   const [scrollEl, setScrollEl] = React.useState(null)
   const [railTop, setRailTop] = React.useState(64)
@@ -338,25 +337,15 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
     setScrollEl(el)
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
-  const { activeKey, setActiveKey, suppressWhile } = useActiveGroup(
-    showTimeline ? scrollEl : null,
-    groupKeys,
-  )
-  const handleSeek = React.useCallback(
-    (groupKey) => {
-      const el = scrollEl?.querySelector(`[data-group-key="${CSS.escape(groupKey)}"]`)
-      if (!el) return
-      const g = mediaGroups.find((x) => x.key === groupKey)
-      if (g && g.startIndex >= visibleCount) {
-        setVisibleCount(Math.min(sortedMedia.length, g.startIndex + g.count))
-      }
-      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      suppressWhile(700)
-      setActiveKey(groupKey)
-      requestAnimationFrame(() => el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' }))
-    },
-    [scrollEl, mediaGroups, visibleCount, sortedMedia.length, suppressWhile, setActiveKey],
-  )
+  // grouped mode renders all sections, so keep visibleCount maxed for measurement
+  React.useEffect(() => {
+    if (showTimeline) setVisibleCount(sortedMedia.length)
+  }, [showTimeline, sortedMedia.length])
+  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, mediaGroups, [
+    sortedMedia,
+    cardSize,
+    showTimeline,
+  ])
 
   const totalSelected = selectedVideos.size + selectedImages.size
 
@@ -627,22 +616,13 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
 
             if (showTimeline) {
               return (
-                <Box sx={{ pr: { xs: '20px', sm: '32px' } }}>
-                  {mediaGroups.map((g) => {
-                    if (g.startIndex >= visibleCount) return null
-                    const shown = g.items.slice(0, Math.max(0, visibleCount - g.startIndex))
-                    return (
-                      <Box
-                        key={g.key}
-                        component="section"
-                        data-group-key={g.key}
-                        sx={{ scrollMarginTop: '8px' }}
-                      >
-                        <MediaGroupHeader group={g} topOffset={8} />
-                        <Box sx={gridSx}>{shown.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
-                      </Box>
-                    )
-                  })}
+                <Box data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
+                  {mediaGroups.map((g) => (
+                    <Box key={g.key} component="section" data-group-key={g.key}>
+                      <MediaGroupHeader group={g} topOffset={8} />
+                      <Box sx={gridSx}>{g.items.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
+                    </Box>
+                  ))}
                 </Box>
               )
             }
@@ -655,10 +635,11 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
 
       {showTimeline && (
         <TimelineScrubber
-          groups={mediaGroups}
-          totalItems={sortedMedia.length}
-          activeKey={activeKey}
-          onSeek={handleSeek}
+          scrollEl={scrollEl}
+          segments={geo.segments}
+          contentHeight={geo.contentHeight}
+          maxScroll={geo.maxScroll}
+          scrollTop={geo.scrollTop}
           topOffset={railTop}
         />
       )}

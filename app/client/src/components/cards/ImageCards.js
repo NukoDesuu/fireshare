@@ -287,9 +287,9 @@ const ImageCards = React.memo(
 
         {/* Grouped (timeline) render */}
         {imgs.length > 0 && groups && groups.length > 0 && (
-          <Box ref={containerRef} sx={{ pr: { xs: '20px', sm: '32px' } }}>
+          <Box ref={containerRef} data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
             {groups.map((g) => (
-              <Box key={g.key} component="section" data-group-key={g.key} sx={{ scrollMarginTop: `${groupHeaderOffset}px` }}>
+              <Box key={g.key} component="section" data-group-key={g.key}>
                 <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
                 <MasonryBlock
                   items={g.items}

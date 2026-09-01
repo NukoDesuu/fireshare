@@ -4,102 +4,156 @@ import { Box, Typography, useMediaQuery } from '@mui/material'
 /**
  * Immich-style date rail pinned to the right edge of a scroll container.
  *
- * Position on the rail is COUNT-proportional: a group's slice of the rail equals
- * its slice of the total item count. Dragging to 50% lands on the median item.
+ * Mechanic (mirrors immich web Scrubber.svelte):
+ *  - rail segment heights are proportional to each month's REAL rendered pixel
+ *    height in the feed (from useTimelineGeometry), not item count.
+ *  - dragging maps the cursor's Y on the rail directly to `scrollEl.scrollTop`
+ *    — continuous, follows the cursor, no month-snapping.
+ *  - the thumb + current-month label are driven by the live scroll position.
  *
  * Props:
- *   groups        - from useMediaGroups (each { key, label, year, startIndex, count, isFirstOfYear })
- *   totalItems    - number
- *   activeKey     - key of the group currently on screen (drives the thumb)
- *   onSeek(key)   - called on click / drag with the target group key
- *   topOffset     - px from the top of the viewport the rail should start (navbar)
- *   bottomOffset  - px from the bottom
+ *   scrollEl      - the scroll container element
+ *   segments      - [{ key, label, year, isFirstOfYear, top, height }] (px, content-relative)
+ *   contentHeight - total scrollable content height (px)
+ *   maxScroll     - scrollHeight - clientHeight (px)
+ *   scrollTop     - live scrollTop (px)
+ *   topOffset     - px from viewport top where the rail starts (navbar/toolbar)
+ *   bottomOffset  - px from viewport bottom
  */
+const HOVER_LABEL_H = 30
+
 const TimelineScrubber = ({
-  groups,
-  totalItems,
-  activeKey,
-  onSeek,
+  scrollEl,
+  segments,
+  contentHeight,
+  maxScroll,
+  scrollTop,
   topOffset = 0,
   bottomOffset = 0,
 }) => {
   const coarse = useMediaQuery('(pointer: coarse)')
   const railRef = React.useRef(null)
-  const [hoverFrac, setHoverFrac] = React.useState(null) // 0..1 while pointer on rail
   const [dragging, setDragging] = React.useState(false)
+  const [hoverY, setHoverY] = React.useState(null) // px within the rail track, or null
+  const [railH, setRailH] = React.useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight - topOffset - bottomOffset : 800,
+  )
+  const idleTimerRef = React.useRef(null)
+  const [scrolling, setScrolling] = React.useState(false)
 
-  if (!groups || groups.length < 2 || totalItems < 1) return null
-
-  // fraction (0..1) -> group
-  const groupAtFraction = (frac) => {
-    const target = Math.min(totalItems - 1, Math.max(0, Math.round(frac * totalItems)))
-    // last group whose startIndex <= target
-    let g = groups[0]
-    for (const cand of groups) {
-      if (cand.startIndex <= target) g = cand
-      else break
+  // rail pixel height — fall back to the viewport span so the maths are never
+  // run against a zero/negative track height before the observer fires.
+  React.useEffect(() => {
+    const el = railRef.current
+    if (!el) return undefined
+    const apply = () => {
+      const h = el.getBoundingClientRect().height
+      if (h > 0) setRailH(h)
     }
-    return g
+    apply()
+    const ro = new ResizeObserver(apply)
+    ro.observe(el)
+    window.addEventListener('resize', apply)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', apply)
+    }
+  }, [topOffset, bottomOffset])
+
+  // brief "scrolling" flag so the mobile rail/label shows while the feed moves
+  React.useEffect(() => {
+    setScrolling(true)
+    clearTimeout(idleTimerRef.current)
+    idleTimerRef.current = setTimeout(() => setScrolling(false), 900)
+    return () => clearTimeout(idleTimerRef.current)
+  }, [scrollTop])
+
+  if (!segments || segments.length < 2 || !scrollEl || contentHeight <= 0) return null
+
+  const PAD = coarse ? 24 : HOVER_LABEL_H
+  const trackH = Math.max(1, railH - PAD * 2)
+  const span = Math.max(1, maxScroll)
+
+  // ---- mappings ----------------------------------------------------------
+  // The rail track maps 1:1 onto the scrollable range: rail Y 0 == scrollTop 0,
+  // rail Y trackH == scrollTop maxScroll. Segment boundaries are placed by
+  // where you'd have to scroll to bring that month to the top (clamped to the
+  // scrollable range — months in the last screenful pile at the bottom, same
+  // as immich).
+  const contentToRail = (contentPx) => (Math.min(span, Math.max(0, contentPx)) / span) * trackH
+  const railToScroll = (railPx) => (Math.min(1, Math.max(0, railPx / trackH))) * maxScroll
+  // which segment sits at a given scrollTop, and how far into it (0..1)
+  const segmentAtScroll = (sy) => {
+    for (const s of segments) {
+      if (sy < s.top + s.height) {
+        return { seg: s, pct: s.height > 0 ? Math.min(1, Math.max(0, (sy - s.top) / s.height)) : 0 }
+      }
+    }
+    const last = segments[segments.length - 1]
+    return { seg: last, pct: 1 }
   }
 
-  const fractionOfGroupStart = (g) => g.startIndex / totalItems
+  // thumb position: follow the pointer while dragging (instant feedback),
+  // otherwise track the live scroll position.
+  const scrollRailY = contentToRail(scrollTop)
+  const thumbRailY = dragging && hoverY != null ? hoverY : scrollRailY
+  const current = segmentAtScroll(scrollTop)
 
-  const activeGroup = groups.find((g) => g.key === activeKey) || groups[0]
-  const thumbFrac =
-    dragging || hoverFrac != null ? hoverFrac ?? 0 : fractionOfGroupStart(activeGroup)
+  // preview (while hovering/dragging) — map the pointer straight to a scrollTop,
+  // then read back which month that lands on
+  const previewScroll = hoverY != null ? railToScroll(hoverY) : scrollTop
+  const preview = segmentAtScroll(previewScroll)
+  const bubbleY = hoverY != null ? hoverY : scrollRailY
 
-  const previewGroup =
-    hoverFrac != null || dragging ? groupAtFraction(hoverFrac ?? 0) : activeGroup
-
-  const fracFromEvent = (clientY) => {
-    const rail = railRef.current
-    if (!rail) return 0
-    const r = rail.getBoundingClientRect()
-    return Math.min(1, Math.max(0, (clientY - r.top) / r.height))
+  // ---- interaction -------------------------------------------------------
+  const railYFromClient = (clientY) => {
+    const r = railRef.current.getBoundingClientRect()
+    return Math.min(trackH, Math.max(0, clientY - r.top - PAD))
+  }
+  const applyScroll = (clientY) => {
+    const y = railYFromClient(clientY)
+    setHoverY(y)
+    scrollEl.scrollTop = railToScroll(y)
   }
 
-  const commitSeek = (frac) => {
-    const g = groupAtFraction(frac)
-    if (g) onSeek?.(g.key)
-  }
-
-  const handlePointerDown = (e) => {
+  const onPointerDown = (e) => {
     e.preventDefault()
-    railRef.current?.setPointerCapture?.(e.pointerId)
+    railRef.current.setPointerCapture?.(e.pointerId)
     setDragging(true)
-    const f = fracFromEvent(e.clientY)
-    setHoverFrac(f)
-    commitSeek(f)
+    applyScroll(e.clientY)
   }
-  const handlePointerMove = (e) => {
-    if (!dragging && e.buttons === 0) {
-      setHoverFrac(fracFromEvent(e.clientY))
-      return
-    }
+  const onPointerMove = (e) => {
     if (dragging) {
-      const f = fracFromEvent(e.clientY)
-      setHoverFrac(f)
-      commitSeek(f)
+      applyScroll(e.clientY)
+    } else if (e.buttons === 0) {
+      setHoverY(railYFromClient(e.clientY))
     }
   }
   const endDrag = (e) => {
-    railRef.current?.releasePointerCapture?.(e.pointerId)
+    railRef.current.releasePointerCapture?.(e.pointerId)
     setDragging(false)
-    if (!coarse) setHoverFrac(null)
-    else setHoverFrac(null)
+    setHoverY(null)
   }
 
-  // Year tick labels — one per distinct year, placed at that year's first group.
+  // ---- year tick labels (dedupe, keep min spacing) -----------------------
   const yearTicks = []
+  let lastTickRailY = -Infinity
   let lastYear = null
-  for (const g of groups) {
-    if (g.year != null && g.year !== lastYear) {
-      lastYear = g.year
-      yearTicks.push({ year: g.year, frac: fractionOfGroupStart(g) })
+  for (const s of segments) {
+    if (s.year != null && s.year !== lastYear) {
+      lastYear = s.year
+      const railY = contentToRail(s.top)
+      if (railY - lastTickRailY >= 16) {
+        yearTicks.push({ year: s.year, railY })
+        lastTickRailY = railY
+      }
     }
   }
 
-  const hitWidth = coarse ? 44 : 28
+  const active = dragging || hoverY != null
+  const hitWidth = coarse ? 44 : 32
+  const showMobileRail = coarse && (active || scrolling)
+  const showLabel = active || (coarse && scrolling)
 
   return (
     <Box
@@ -108,24 +162,22 @@ const TimelineScrubber = ({
         right: 0,
         top: topOffset,
         bottom: bottomOffset,
-        width: hitWidth,
+        width: dragging ? '100vw' : coarse ? (showMobileRail ? 44 : 0) : hitWidth,
         zIndex: 20,
-        display: 'flex',
-        justifyContent: 'flex-end',
         touchAction: 'none',
         userSelect: 'none',
-        opacity: dragging || hoverFrac != null ? 1 : 0.55,
-        transition: 'opacity 0.15s ease',
+        transition: 'width 0.15s ease',
+        opacity: coarse ? 1 : active || scrolling ? 1 : 0.75,
         '&:hover': { opacity: 1 },
       }}
     >
-      {/* Preview / active bubble */}
-      {(dragging || hoverFrac != null) && previewGroup && (
+      {/* Date bubble */}
+      {showLabel && (preview.seg || current.seg) && (
         <Box
           sx={{
             position: 'absolute',
-            right: hitWidth + 6,
-            top: `calc(${(hoverFrac ?? thumbFrac) * 100}% - 14px)`,
+            right: coarse ? 46 : hitWidth + 6,
+            top: `calc(${topOffset ? 0 : 0}px + ${bubbleY + PAD - HOVER_LABEL_H / 2}px)`,
             px: 1.25,
             py: 0.5,
             borderRadius: '6px',
@@ -137,7 +189,7 @@ const TimelineScrubber = ({
           }}
         >
           <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'white' }}>
-            {previewGroup.key === 'no-date' ? 'No date' : previewGroup.label}
+            {(hoverY != null ? preview.seg : current.seg)?.label}
           </Typography>
         </Box>
       )}
@@ -145,61 +197,67 @@ const TimelineScrubber = ({
       {/* Rail hit area */}
       <Box
         ref={railRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
         onPointerUp={endDrag}
-        onPointerLeave={() => !dragging && setHoverFrac(null)}
-        onPointerEnter={(e) => !dragging && setHoverFrac(fracFromEvent(e.clientY))}
+        onPointerLeave={() => !dragging && setHoverY(null)}
+        onPointerEnter={(e) => !dragging && setHoverY(railYFromClient(e.clientY))}
         sx={{
-          position: 'relative',
-          width: hitWidth,
-          height: '100%',
-          cursor: 'ns-resize',
+          position: 'absolute',
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: coarse ? 44 : hitWidth,
+          cursor: 'row-resize',
         }}
       >
-        {/* Visible track line */}
+        {/* Track line */}
         <Box
           sx={{
             position: 'absolute',
-            right: coarse ? 6 : 4,
-            top: 0,
-            bottom: 0,
-            width: 3,
-            borderRadius: 3,
-            bgcolor: '#FFFFFF1F',
+            right: coarse ? 8 : 6,
+            top: PAD,
+            height: trackH,
+            width: active ? 4 : 3,
+            borderRadius: 4,
+            bgcolor: coarse ? (showMobileRail ? '#FFFFFF33' : 'transparent') : active ? '#FFFFFF40' : '#FFFFFF2A',
+            transition: 'background-color 0.15s ease, width 0.15s ease',
           }}
         />
 
-        {/* Year tick labels */}
-        {yearTicks.map((t) => (
-          <Typography
-            key={t.year}
-            sx={{
-              position: 'absolute',
-              right: hitWidth + 2,
-              top: `calc(${t.frac * 100}% - 7px)`,
-              fontSize: 10,
-              fontWeight: 700,
-              color: '#FFFFFF66',
-              pointerEvents: 'none',
-            }}
-          >
-            {t.year}
-          </Typography>
-        ))}
+        {/* Year ticks (desktop) */}
+        {!coarse &&
+          yearTicks.map((t) => (
+            <Typography
+              key={t.year}
+              sx={{
+                position: 'absolute',
+                right: hitWidth + 2,
+                top: PAD + t.railY - 7,
+                fontSize: 10,
+                fontWeight: 700,
+                color: '#FFFFFF66',
+                fontFamily: 'monospace',
+                pointerEvents: 'none',
+              }}
+            >
+              {t.year}
+            </Typography>
+          ))}
 
         {/* Thumb */}
         <Box
           sx={{
             position: 'absolute',
             right: coarse ? 2 : 1,
-            top: `calc(${thumbFrac * 100}% - ${dragging ? 10 : 6}px)`,
-            width: dragging ? 11 : 9,
-            height: dragging ? 20 : 14,
-            borderRadius: 3,
+            top: PAD + thumbRailY - (dragging ? 11 : 7),
+            width: dragging ? 12 : coarse ? 10 : 9,
+            height: dragging ? 22 : coarse ? 40 : 16,
+            borderRadius: coarse ? '999px 0 0 999px' : 3,
             bgcolor: '#2684FF',
-            boxShadow: '0 0 0 3px rgba(38,132,255,0.25)',
-            transition: dragging ? 'none' : 'top 0.12s ease, height 0.12s ease',
+            boxShadow: '0 0 0 3px rgba(38,132,255,0.22)',
+            transition: dragging ? 'none' : 'top 0.08s linear',
+            opacity: coarse && !showMobileRail ? 0 : 1,
           }}
         />
       </Box>
