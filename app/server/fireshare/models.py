@@ -115,8 +115,11 @@ class GameMetadata(db.Model):
 
     id                  = db.Column(db.Integer, primary_key=True)
     steamgriddb_id      = db.Column(db.Integer, index=True, nullable=True)
+    slug                = db.Column(db.String(64), index=True, unique=True, nullable=True)
     name                = db.Column(db.String(256), index=True, nullable=False)
     release_date        = db.Column(db.String(64), nullable=True)
+    color               = db.Column(db.String(7), nullable=True)   # hex accent, e.g. "#3366cc"
+    is_custom           = db.Column(db.Boolean, default=False, nullable=False)
     hero_url            = db.Column(db.String(2048), nullable=True)
     logo_url            = db.Column(db.String(2048), nullable=True)
     icon_url            = db.Column(db.String(2048), nullable=True)
@@ -125,34 +128,73 @@ class GameMetadata(db.Model):
 
     videos              = db.relationship("VideoGameLink", back_populates="game")
 
+    # ---- helpers -----------------------------------------------------------
+    @property
+    def asset_key(self):
+        """Directory / URL key for this game's assets. SteamGridDB id when we
+        have one (so existing asset dirs keep working), otherwise the slug."""
+        return str(self.steamgriddb_id) if self.steamgriddb_id else (self.slug or f"g{self.id}")
+
+    @property
+    def route_key(self):
+        """What the frontend uses in /games/<key> URLs and as the identifier."""
+        return str(self.steamgriddb_id) if self.steamgriddb_id else (self.slug or f"g{self.id}")
+
+    def asset_dir(self):
+        from flask import current_app
+        return current_app.config['PATHS']['data'] / 'game_assets' / self.asset_key
+
+    def _default_color(self):
+        # Deterministic pleasant colour from the name so custom games without an
+        # explicit colour still get a stable, distinct block.
+        h = 0
+        for ch in (self.name or 'game'):
+            h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+        hue = h % 360
+        # HSL(hue, 55%, 42%) -> hex
+        import colorsys
+        r, g, b = colorsys.hls_to_rgb(hue / 360, 0.42, 0.55)
+        return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
+
     def json(self):
         from flask import current_app
 
-        hero_url = None
-        banner_url = None
-        logo_url = None
-        icon_url = None
+        adir = None
+        try:
+            adir = self.asset_dir()
+        except Exception:
+            pass
 
-        if self.steamgriddb_id:
-            if current_app.config.get('SERVE_GAME_ASSETS_NGINX'):
-                domain = f"https://{current_app.config['DOMAIN']}" if current_app.config.get('DOMAIN') else ""
-                base = f"{domain}/_content/game_assets/{self.steamgriddb_id}"
-            else:
-                base = f"/api/game/assets/{self.steamgriddb_id}"
-            hero_url   = f"{base}/hero_1.webp"
-            banner_url = f"{base}/hero_2.webp"
-            logo_url   = f"{base}/logo_1.webp"
-            icon_url   = f"{base}/icon_1.webp"
+        if current_app.config.get('SERVE_GAME_ASSETS_NGINX'):
+            domain = f"https://{current_app.config['DOMAIN']}" if current_app.config.get('DOMAIN') else ""
+            base = f"{domain}/_content/game_assets/{self.asset_key}"
+        else:
+            base = f"/api/game/assets/{self.asset_key}"
+
+        def art(slot_file):
+            # Only advertise a URL when the file is actually on disk. Stops the
+            # UI from rendering broken <img> for SteamGridDB games that had no
+            # hero/logo/icon available, and for custom games with no upload.
+            if adir is None:
+                return None
+            for ext in ('.webp', '.png', '.jpg', '.jpeg'):
+                if (adir / f"{slot_file}{ext}").exists():
+                    return f"{base}/{slot_file}.webp"
+            return None
 
         return {
             "id": self.id,
             "steamgriddb_id": self.steamgriddb_id,
+            "slug": self.slug,
+            "key": self.route_key,
+            "is_custom": bool(self.is_custom),
             "name": self.name,
             "release_date": self.release_date,
-            "hero_url": hero_url,
-            "banner_url": banner_url,
-            "logo_url": logo_url,
-            "icon_url": icon_url,
+            "color": self.color or self._default_color(),
+            "hero_url": art("hero_1"),
+            "banner_url": art("hero_2"),
+            "logo_url": art("logo_1"),
+            "icon_url": art("icon_1"),
         }
 
     def __repr__(self):

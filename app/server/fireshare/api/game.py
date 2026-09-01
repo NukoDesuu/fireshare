@@ -6,6 +6,7 @@ from pathlib import Path
 
 from flask import current_app, jsonify, request, Response, send_file
 from flask_login import login_required, current_user
+from PIL import Image as PILImage
 
 from .. import db, logger
 from ..models import Video, VideoInfo, VideoView, GameMetadata, VideoGameLink, Image, ImageInfo, ImageGameLink, ImageView
@@ -26,6 +27,51 @@ def find_asset_with_extensions(asset_dir, base_name):
         if path.exists():
             return path
     return None
+
+
+def slugify_game_name(name):
+    s = re.sub(r'[^a-z0-9]+', '-', (name or '').lower()).strip('-')
+    return s or 'game'
+
+
+def unique_game_slug(name):
+    base = slugify_game_name(name)
+    slug = base
+    i = 2
+    while GameMetadata.query.filter_by(slug=slug).first() is not None:
+        slug = f"{base}-{i}"
+        i += 1
+    return slug
+
+
+def resolve_game(game_key):
+    """A game_key is the SteamGridDB id (digits) or a custom game's slug."""
+    game_key = str(game_key)
+    if game_key.lstrip('-').isdigit():
+        game = GameMetadata.query.filter_by(steamgriddb_id=int(game_key)).first()
+        if game:
+            return game
+    return GameMetadata.query.filter_by(slug=game_key).first()
+
+
+def add_asset_cache_busters(game, data):
+    """Append ?v=<mtime> to the art URLs in `data` (a game.json() dict) so the
+    browser refetches after an asset is replaced. Works for SteamGridDB games
+    and custom games alike (keyed on game.asset_key)."""
+    try:
+        asset_dir = game.asset_dir()
+    except Exception:
+        return data
+    for base, key in (('hero_1', 'hero_url'), ('hero_2', 'banner_url'),
+                      ('logo_1', 'logo_url'), ('icon_1', 'icon_url')):
+        if not data.get(key):
+            continue
+        asset_path = asset_dir / f'{base}.webp'
+        if not asset_path.exists():
+            asset_path = find_asset_with_extensions(asset_dir, base)
+        if asset_path and asset_path.exists():
+            data[key] = data[key] + f'?v={int(asset_path.stat().st_mtime)}'
+    return data
 
 
 @api.route('/api/steamgrid/search', methods=["GET"])
@@ -70,8 +116,6 @@ def get_steamgrid_asset_options(game_id):
 @api.route('/api/games/<int:steamgriddb_id>/assets', methods=["PUT"])
 @login_required
 def update_game_asset(steamgriddb_id):
-    import tempfile
-
     data = request.get_json()
     if not data:
         return Response(status=400, response='Request body required.')
@@ -121,7 +165,6 @@ def update_game_asset(steamgriddb_id):
     dest_path = asset_dir / f'{base_name}.webp'
 
     # Download to temp file first — do NOT remove the old asset until success
-    import shutil
     temp_dir = Path(tempfile.mkdtemp())
     try:
         temp_path = temp_dir / f'{base_name}{ext}'
@@ -162,10 +205,12 @@ def get_games():
     )
 
     if current_user.is_authenticated:
-        # Show games that have at least one linked video OR image
+        # Show games that have at least one linked video OR image, plus every
+        # custom game (so a just-created custom game with no links is visible
+        # to the person who made it).
         games = (
             db.session.query(GameMetadata)
-            .filter(or_(has_video, has_image))
+            .filter(or_(has_video, has_image, GameMetadata.is_custom.is_(True)))
             .distinct()
             .order_by(GameMetadata.name)
             .all()
@@ -196,35 +241,44 @@ def get_games():
             .all()
         )
 
-    paths = current_app.config['PATHS']
-    result = []
-    for game in games:
-        data = game.json()
-        if game.steamgriddb_id:
-            asset_dir = paths['data'] / 'game_assets' / str(game.steamgriddb_id)
-            for base, key in [('hero_1', 'hero_url'), ('hero_2', 'banner_url'), ('logo_1', 'logo_url'), ('icon_1', 'icon_url')]:
-                asset_path = asset_dir / f'{base}.webp'
-                if not asset_path.exists():
-                    asset_path = find_asset_with_extensions(asset_dir, base)
-                if asset_path and asset_path.exists() and data.get(key):
-                    data[key] = data[key] + f'?v={int(asset_path.stat().st_mtime)}'
-        result.append(data)
+    result = [add_asset_cache_busters(game, game.json()) for game in games]
     resp = jsonify(result)
     resp.headers['Cache-Control'] = 'no-store'
     return resp
 
 
+_HEX_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+
+
 @api.route('/api/games', methods=["POST"])
 @login_required_unless_public_game_tag
 def create_game():
-    data = request.json
+    data = request.json or {}
 
-    if not data or not data.get('name'):
+    if not data.get('name'):
         return Response(status=400, response='Game name is required.')
 
+    # ---- custom game (no SteamGridDB) ------------------------------------
     if not data.get('steamgriddb_id'):
-        return Response(status=400, response='SteamGridDB ID is required.')
+        color = data.get('color')
+        if color and not _HEX_RE.match(color):
+            return Response(status=400, response='color must be a #RRGGBB hex string.')
+        game = GameMetadata(
+            steamgriddb_id=None,
+            slug=unique_game_slug(data['name']),
+            name=data['name'].strip(),
+            release_date=data.get('release_date'),
+            color=color,
+            is_custom=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        db.session.add(game)
+        db.session.commit()
+        current_app.logger.info(f"Created custom game '{game.name}' (slug={game.slug})")
+        return jsonify(game.json()), 201
 
+    # ---- SteamGridDB-backed game --------------------------------------
     existing_game = GameMetadata.query.filter_by(steamgriddb_id=data['steamgriddb_id']).first()
     if existing_game:
         updated = False
@@ -234,29 +288,32 @@ def create_game():
         if data.get('release_date') and data.get('release_date') != existing_game.release_date:
             existing_game.release_date = data['release_date']
             updated = True
+        if not existing_game.slug:
+            existing_game.slug = unique_game_slug(existing_game.name)
+            updated = True
         if updated:
             existing_game.updated_at = datetime.utcnow()
             db.session.commit()
         return jsonify(existing_game.json()), 200
 
-    # Get API key and initialize client
-    api_key = get_steamgriddb_api_key()
-    if not api_key:
-        return Response(status=503, response='SteamGridDB API key not configured.')
-
-    client = SteamGridDBClient(api_key)
-
-    # Download and save assets
     paths = current_app.config['PATHS']
     game_assets_dir = paths['data'] / 'game_assets'
 
-    result = client.download_and_save_assets(data['steamgriddb_id'], game_assets_dir)
+    # Try to pull art, but a failure here must NOT block linking the game —
+    # missing slots fall back to the colour block in the UI.
+    result = {"success": False, "error": "no api key", "assets": {"heroes": 0, "logos": 0, "icons": 0}}
+    api_key = get_steamgriddb_api_key()
+    if api_key:
+        client = SteamGridDBClient(api_key)
+        try:
+            result = client.download_and_save_assets(data['steamgriddb_id'], game_assets_dir)
+        except Exception as e:  # pragma: no cover - network
+            current_app.logger.error(f"Asset download crashed for game {data['name']}: {e}")
+            result = {"success": False, "error": str(e), "assets": {"heroes": 0, "logos": 0, "icons": 0}}
 
     if not result['success']:
-        current_app.logger.error(f"Failed to download assets for game {data['name']}: {result['error']}")
-        return Response(
-            status=500,
-            response=f"Failed to download game assets: {result['error']}"
+        current_app.logger.warning(
+            f"Proceeding without SteamGridDB art for '{data['name']}': {result.get('error')}"
         )
 
     # Re-check for existing game after asset download (handles race condition)
@@ -267,8 +324,10 @@ def create_game():
 
     game = GameMetadata(
         steamgriddb_id=data['steamgriddb_id'],
+        slug=unique_game_slug(data['name']),
         name=data['name'],
         release_date=data.get('release_date'),
+        is_custom=False,
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow()
     )
@@ -284,6 +343,76 @@ def create_game():
         response_data['missing_assets'] = missing
 
     return jsonify(response_data), 201
+
+
+@api.route('/api/games/<game_key>', methods=["PUT"])
+@login_required
+def update_game(game_key):
+    game = resolve_game(game_key)
+    if not game:
+        return Response(status=404, response='Game not found.')
+
+    data = request.json or {}
+    if 'name' in data and data['name'].strip():
+        game.name = data['name'].strip()
+    if 'color' in data:
+        color = data['color']
+        if color and not _HEX_RE.match(color):
+            return Response(status=400, response='color must be a #RRGGBB hex string.')
+        game.color = color or None
+    if 'release_date' in data:
+        game.release_date = data['release_date'] or None
+    game.updated_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify(game.json())
+
+
+@api.route('/api/games/<game_key>/custom-asset', methods=["PUT"])
+@login_required
+def upload_custom_game_asset(game_key):
+    """Upload an image for one art slot of any game (hero/banner/logo/icon).
+    Used for custom games and to patch missing SteamGridDB slots."""
+    game = resolve_game(game_key)
+    if not game:
+        return Response(status=404, response='Game not found.')
+
+    asset_type = request.form.get('asset_type')
+    slot_map = {'hero': 'hero_1', 'banner': 'hero_2', 'logo': 'logo_1', 'icon': 'icon_1'}
+    if asset_type not in slot_map:
+        return Response(status=400, response='asset_type must be hero, banner, logo, or icon.')
+
+    file = request.files.get('file')
+    if not file:
+        return Response(status=400, response='file is required (multipart).')
+
+    base_name = slot_map[asset_type]
+    asset_dir = game.asset_dir()
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = asset_dir / f'{base_name}.webp'
+
+    temp_dir = Path(tempfile.mkdtemp())
+    try:
+        raw = temp_dir / 'upload'
+        file.save(str(raw))
+        webp_tmp = temp_dir / f'{base_name}.webp'
+        try:
+            with PILImage.open(raw) as im:
+                im.save(webp_tmp, 'WEBP', quality=100, method=6)
+        except Exception as e:
+            return Response(status=400, response=f'Not a readable image: {e}')
+        for existing in asset_dir.glob(f'{base_name}.*'):
+            try:
+                existing.unlink()
+            except OSError:
+                pass
+        shutil.move(str(webp_tmp), str(dest_path))
+        game.updated_at = datetime.utcnow()
+        db.session.commit()
+    finally:
+        if temp_dir.exists():
+            shutil.rmtree(temp_dir)
+
+    return jsonify(game.json())
 
 
 @api.route('/api/videos/<video_id>/game', methods=["POST"])
@@ -324,16 +453,7 @@ def get_video_game(video_id):
     link = VideoGameLink.query.filter_by(video_id=video_id).first()
     if not link:
         return jsonify(None)
-    data = link.game.json()
-    if link.game.steamgriddb_id:
-        paths = current_app.config['PATHS']
-        asset_dir = paths['data'] / 'game_assets' / str(link.game.steamgriddb_id)
-        for base, key in [('hero_1', 'hero_url'), ('hero_2', 'banner_url'), ('logo_1', 'logo_url'), ('icon_1', 'icon_url')]:
-            asset_path = asset_dir / f'{base}.webp'
-            if not asset_path.exists():
-                asset_path = find_asset_with_extensions(asset_dir, base)
-            if asset_path and asset_path.exists() and data.get(key):
-                data[key] = data[key] + f'?v={int(asset_path.stat().st_mtime)}'
+    data = add_asset_cache_busters(link.game, link.game.json())
     resp = jsonify(data)
     resp.headers['Cache-Control'] = 'no-store'
     return resp
@@ -352,14 +472,18 @@ def unlink_video_from_game(video_id):
     return Response(status=204)
 
 
-@api.route('/api/game/assets/<int:steamgriddb_id>/<filename>')
-def get_game_asset(steamgriddb_id, filename):
+@api.route('/api/game/assets/<game_key>/<filename>')
+def get_game_asset(game_key, filename):
     # Validate filename to prevent path traversal
     if not re.match(r'^(hero_[12]|logo_1|icon_1)\.(png|jpg|jpeg|webp)$', filename):
         return Response(status=400, response='Invalid filename.')
+    # game_key is a SteamGridDB id or a slug — restrict the charset so it can't
+    # escape the game_assets directory.
+    if not re.match(r'^-?[a-z0-9-]{1,64}$', str(game_key)):
+        return Response(status=400, response='Invalid game key.')
 
     paths = current_app.config['PATHS']
-    asset_dir = paths['data'] / 'game_assets' / str(steamgriddb_id)
+    asset_dir = paths['data'] / 'game_assets' / str(game_key)
     base_name = filename.rsplit('.', 1)[0]
 
     # Optional fallback parameter (e.g., ?fallback=hero_1)
@@ -367,78 +491,56 @@ def get_game_asset(steamgriddb_id, filename):
     if fallback and not re.match(r'^(hero_[12]|logo_1|icon_1)$', fallback):
         fallback = None  # Invalid fallback, ignore it
 
-    asset_path = paths['data'] / 'game_assets' / str(steamgriddb_id) / filename
+    asset_path = asset_dir / filename
 
-    # Try exact filename first
-    if not asset_path.exists():
-        # Try other extensions for the requested asset
-        if asset_dir.exists():
-            found = find_asset_with_extensions(asset_dir, base_name)
-            if found:
-                asset_path = found
+    if not asset_path.exists() and asset_dir.exists():
+        found = find_asset_with_extensions(asset_dir, base_name)
+        if found:
+            asset_path = found
 
-    # If still not found and fallback is specified, try the fallback asset
-    if not asset_path.exists() and fallback:
-        logger.info(f"{base_name} not found for game {steamgriddb_id}, trying fallback: {fallback}")
-        if asset_dir.exists():
-            found = find_asset_with_extensions(asset_dir, fallback)
-            if found:
-                asset_path = found
+    if not asset_path.exists() and fallback and asset_dir.exists():
+        found = find_asset_with_extensions(asset_dir, fallback)
+        if found:
+            asset_path = found
 
-    # If asset still doesn't exist, try to re-download from SteamGridDB
-    if not asset_path.exists():
+    # Only SteamGridDB-backed games (numeric key) get a re-download attempt.
+    if not asset_path.exists() and str(game_key).lstrip('-').isdigit():
+        steamgriddb_id = int(game_key)
         logger.warning(f"{filename} missing for game {steamgriddb_id}")
         api_key = get_steamgriddb_api_key()
         if api_key:
             client = SteamGridDBClient(api_key)
             game_assets_dir = paths['data'] / 'game_assets'
-
             logger.info(f"Downloading assets for game {steamgriddb_id}")
             result = client.download_and_save_assets(steamgriddb_id, game_assets_dir)
-
             if result.get('success'):
-                logger.info(f"Assets downloaded for game {steamgriddb_id}: {result.get('assets')}")
-                # Try to find the requested file after re-download
                 found = find_asset_with_extensions(asset_dir, base_name)
+                if not found and fallback:
+                    found = find_asset_with_extensions(asset_dir, fallback)
                 if found:
                     asset_path = found
-                    logger.info(f"Found {asset_path.name}")
-                # If still not found, try fallback after re-download
-                elif fallback:
-                    found = find_asset_with_extensions(asset_dir, fallback)
-                    if found:
-                        asset_path = found
-                        logger.info(f"Found fallback {asset_path.name}")
             else:
                 logger.error(f"Download failed for game {steamgriddb_id}: {result.get('error')}")
-        else:
-            logger.warning(f"Download failed for game {steamgriddb_id}: No SteamGridDB API key configured")
 
     if not asset_path.exists():
         return Response(status=404, response='Asset not found.')
 
-    # Determine MIME type from extension
     ext = asset_path.suffix.lower()
-    mime_types = {
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp'
-    }
+    mime_types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
     mime_type = mime_types.get(ext, 'image/png')
 
     response = send_file(asset_path, mimetype=mime_type)
     stat = asset_path.stat()
-    etag = f"{steamgriddb_id}-{filename}-{int(stat.st_mtime)}-{stat.st_size}"
+    etag = f"{game_key}-{filename}-{int(stat.st_mtime)}-{stat.st_size}"
     response.headers['Cache-Control'] = 'public, max-age=3600'
     response.headers['ETag'] = f'"{etag}"'
     return response
 
 
-@api.route('/api/games/<int:steamgriddb_id>/videos', methods=["GET"])
-def get_game_videos(steamgriddb_id):
+@api.route('/api/games/<game_key>/videos', methods=["GET"])
+def get_game_videos(game_key):
 
-    game = GameMetadata.query.filter_by(steamgriddb_id=steamgriddb_id).first()
+    game = resolve_game(game_key)
     if not game:
         return Response(status=404, response='Game not found.')
 
@@ -461,9 +563,9 @@ def get_game_videos(steamgriddb_id):
     return jsonify(videos_json)
 
 
-@api.route('/api/games/<int:steamgriddb_id>/images', methods=["GET"])
-def get_game_images(steamgriddb_id):
-    game = GameMetadata.query.filter_by(steamgriddb_id=steamgriddb_id).first()
+@api.route('/api/games/<game_key>/images', methods=["GET"])
+def get_game_images(game_key):
+    game = resolve_game(game_key)
     if not game:
         return Response(status=404, response='Game not found.')
 
@@ -484,29 +586,30 @@ def get_game_images(steamgriddb_id):
     return jsonify(images_json)
 
 
-@api.route('/api/games/<int:steamgriddb_id>', methods=["DELETE"])
+@api.route('/api/games/<game_key>', methods=["DELETE"])
 @login_required
-def delete_game(steamgriddb_id):
+def delete_game(game_key):
     """
     Delete a game and optionally all associated videos.
     Query param: delete_videos (boolean) - if true, also delete all videos linked to this game
     """
-    game = GameMetadata.query.filter_by(steamgriddb_id=steamgriddb_id).first()
+    game = resolve_game(game_key)
     if not game:
         return Response(status=404, response='Game not found.')
 
+    asset_key = game.asset_key
     delete_videos = request.args.get('delete_videos', 'false').lower() == 'true'
 
-    logger.info(f"Deleting game {game.name} (steamgriddb_id: {steamgriddb_id}), delete_videos={delete_videos}")
+    logger.info(f"Deleting game {game.name} (key: {asset_key}), delete_videos={delete_videos}")
 
     # Get all video links for this game
     video_links = VideoGameLink.query.filter_by(game_id=game.id).all()
+    orphaned_folder_ids = set()
 
     if delete_videos and video_links:
         # Delete all associated videos
         paths = current_app.config['PATHS']
         from ..models import VideoInfo, VideoView, VideoTagLink, MediaFolder
-        orphaned_folder_ids = set()
         for link in video_links:
             video = link.video
             if video is None:
@@ -536,21 +639,26 @@ def delete_game(steamgriddb_id):
         for link in video_links:
             db.session.delete(link)
 
+    # Image links are always just unlinked (image deletion via delete_images
+    # is handled by the tag/image endpoints, not here).
+    ImageGameLink.query.filter_by(game_id=game.id).delete()
+
     # Delete game assets
     paths = current_app.config['PATHS']
-    game_assets_dir = paths['data'] / 'game_assets' / str(steamgriddb_id)
+    game_assets_dir = paths['data'] / 'game_assets' / asset_key
     if game_assets_dir.exists():
         try:
             shutil.rmtree(game_assets_dir)
             logger.info(f"Deleted game assets directory: {game_assets_dir}")
         except OSError as e:
-            logger.error(f"Error deleting game assets for {steamgriddb_id}: {e}")
+            logger.error(f"Error deleting game assets for {asset_key}: {e}")
 
     # Delete game from database
     db.session.delete(game)
     db.session.commit()
 
-    if delete_videos and video_links:
+    if orphaned_folder_ids:
+        from ..models import MediaFolder
         for folder_id in orphaned_folder_ids:
             MediaFolder.cleanup_if_orphaned(folder_id, Video)
 

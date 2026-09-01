@@ -488,7 +488,13 @@ def get_image_game(image_id):
     link = ImageGameLink.query.filter_by(image_id=image_id).first()
     if not link:
         return jsonify(None)
-    return jsonify(link.json())
+    from .game import add_asset_cache_busters
+    payload = link.json()
+    if link.game and payload.get('game'):
+        payload['game'] = add_asset_cache_busters(link.game, payload['game'])
+    resp = jsonify(payload)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 @api.route('/api/images/<image_id>/game', methods=['DELETE'])
