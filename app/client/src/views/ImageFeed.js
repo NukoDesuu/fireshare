@@ -27,7 +27,7 @@ import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
-import useTimelineGeometry from '../components/ui/useTimelineGeometry'
+import useTimelineLayout from '../components/ui/useTimelineLayout'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
@@ -212,11 +212,12 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
 
-  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, groups, [
-    finalImages,
-    cardSize,
-    showTimeline,
-  ])
+  const tl = useTimelineLayout(showTimeline ? scrollEl : null, groups, {
+    cardWidth: cardSize || 300,
+    cardAspect: 0.7, // images: mixed ratios, ~7:10 average incl. title/meta
+    gap: 8,
+    headerHeight: 46,
+  })
 
   const handleSortChange = (option) => {
     setSortOrder(option)
@@ -450,17 +451,18 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                     editMode={editMode}
                     selectedImages={selectedImages}
                     onImageSelect={handleImageSelect}
-                    groups={showTimeline ? groups : null}
+                    layout={showTimeline ? tl.layout : null}
+                    onGroupMeasure={tl.recordHeight}
                     groupHeaderOffset={GROUP_HEADER_OFFSET}
                   />
                 )}
                 {showTimeline && (
                   <TimelineScrubber
-                    scrollEl={scrollEl}
-                    segments={geo.segments}
-                    contentHeight={geo.contentHeight}
-                    maxScroll={geo.maxScroll}
-                    scrollTop={geo.scrollTop}
+                    layout={tl.layout}
+                    contentHeight={tl.contentHeight}
+                    maxScroll={tl.maxScroll}
+                    scrollTop={tl.scrollTop}
+                    onScrollTo={tl.scrollToOffset}
                     topOffset={railTop}
                     bottomOffset={0}
                   />

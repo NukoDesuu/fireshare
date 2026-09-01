@@ -26,7 +26,7 @@ import VideoCards from '../components/cards/VideoCards'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import useMediaGroups from '../common/useMediaGroups'
-import useTimelineGeometry from '../components/ui/useTimelineGeometry'
+import useTimelineLayout from '../components/ui/useTimelineLayout'
 import { VideoService, GameService, TagService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -243,11 +243,12 @@ const Dashboard = ({
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
 
-  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, groups, [
-    sortedVideos,
-    cardSize,
-    showTimeline,
-  ])
+  const tl = useTimelineLayout(showTimeline ? scrollEl : null, groups, {
+    cardWidth: cardSize || 300,
+    cardAspect: 0.86, // 16:9 thumb + title/meta strip
+    gap: 16,
+    headerHeight: 46,
+  })
 
   const handleEditModeToggle = () => {
     setEditMode(!editMode)
@@ -598,17 +599,18 @@ const Dashboard = ({
                     editMode={editMode}
                     selectedVideos={selectedVideos}
                     onVideoSelect={handleVideoSelect}
-                    groups={showTimeline ? groups : null}
+                    layout={showTimeline ? tl.layout : null}
+                    onGroupMeasure={tl.recordHeight}
                     groupHeaderOffset={8}
                   />
                 )}
                 {!loading && showTimeline && (
                   <TimelineScrubber
-                    scrollEl={scrollEl}
-                    segments={geo.segments}
-                    contentHeight={geo.contentHeight}
-                    maxScroll={geo.maxScroll}
-                    scrollTop={geo.scrollTop}
+                    layout={tl.layout}
+                    contentHeight={tl.contentHeight}
+                    maxScroll={tl.maxScroll}
+                    scrollTop={tl.scrollTop}
+                    onScrollTo={tl.scrollToOffset}
                     topOffset={railTop}
                   />
                 )}

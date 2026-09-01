@@ -8,6 +8,7 @@ import OndemandVideoIcon from '@mui/icons-material/OndemandVideo'
 import { VideoService } from '../../services'
 import CompactVideoCard from './CompactVideoCard'
 import MediaGroupHeader from '../ui/MediaGroupHeader'
+import TimelineGroupSection from '../ui/TimelineGroupSection'
 
 const PAGE_SIZE = 48
 
@@ -21,7 +22,8 @@ const VideoCards = ({
   selectedVideos = new Set(),
   onVideoSelect,
   removeOnMove = false,
-  groups = null,
+  layout = null, // [{ ...group, top, height, live }] from useTimelineLayout
+  onGroupMeasure = null,
   groupHeaderOffset = 0,
 }) => {
   const [vids, setVideos] = React.useState(videos)
@@ -200,18 +202,27 @@ const VideoCards = ({
               </motion.div>
             )
 
-            if (groups && groups.length > 0) {
-              // Grouped/timeline mode: render every section in full so the
-              // scrubber can measure real heights. CompactVideoCard lazy-loads
-              // its poster/preview on its own, so this stays acceptable.
+            if (layout && layout.length > 0) {
+              // Timeline mode: only mount cards for groups near the viewport;
+              // the rest are spacers at their estimated height.
               return (
                 <Box data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
-                  {groups.map((g) => (
-                    <Box key={g.key} component="section" data-group-key={g.key}>
-                      <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
-                      <Box sx={gridSx}>{g.items.map((v, i) => renderCard(v, g.startIndex + i))}</Box>
-                    </Box>
-                  ))}
+                  {layout.map((g) =>
+                    g.live ? (
+                      <TimelineGroupSection key={g.key} groupKey={g.key} onMeasure={onGroupMeasure}>
+                        <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
+                        <Box sx={gridSx}>{g.items.map((v, i) => renderCard(v, g.startIndex + i))}</Box>
+                      </TimelineGroupSection>
+                    ) : (
+                      <Box
+                        key={g.key}
+                        component="section"
+                        data-group-key={g.key}
+                        sx={{ height: g.height }}
+                        aria-hidden
+                      />
+                    ),
+                  )}
                 </Box>
               )
             }

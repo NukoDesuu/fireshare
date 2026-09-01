@@ -4,14 +4,14 @@ const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ]
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 export const NO_DATE_KEY = 'no-date'
 
 /**
- * Pull a naive Y-M-D out of a date value without any timezone math. Dates in this
+ * Pull a naive Y-M out of a date value without any timezone math. Dates in this
  * app are stored as naive local ISO strings (see the modal DateField comments),
- * so we just slice the string rather than round-tripping through Date().
- * Returns { year, month } (month 1-12) or null.
+ * so we slice the string rather than round-tripping through Date().
  */
 const parseYearMonth = (val) => {
   if (!val) return null
@@ -28,11 +28,12 @@ const parseYearMonth = (val) => {
 /**
  * Group an already-sorted list of media into month buckets.
  *
- * @param {Array} items    - the list, ALREADY sorted the way it will render
+ * @param {Array} items - the list, ALREADY sorted the way it will render
  * @param {(item) => string|null} getDate - date accessor
  * @returns {{
- *   groups: Array<{ key, label, year, month, items, startIndex, count, isFirstOfYear }>,
- *   groupKeyOfIndex: (i: number) => string,
+ *   groups: Array<{
+ *     key, label, shortLabel, year, month, items, startIndex, count, isFirstOfYear
+ *   }>,
  *   hasDates: boolean,
  * }}
  */
@@ -55,6 +56,7 @@ export default function useMediaGroups(items, getDate) {
         cur = {
           key,
           label: ym ? `${MONTH_NAMES[ym.month - 1]} ${ym.year}` : 'No date',
+          shortLabel: ym ? `${MONTH_ABBR[ym.month - 1]} ${ym.year}` : 'No date',
           year: ym ? ym.year : null,
           month: ym ? ym.month : null,
           items: [],
@@ -68,15 +70,16 @@ export default function useMediaGroups(items, getDate) {
       cur.count += 1
     })
 
-    const indexToKey = []
-    groups.forEach((g) => {
-      for (let i = 0; i < g.count; i += 1) indexToKey[g.startIndex + i] = g.key
-    })
-
-    return {
-      groups,
-      groupKeyOfIndex: (i) => indexToKey[i] ?? (groups[0]?.key ?? NO_DATE_KEY),
-      hasDates: anyDated,
-    }
+    return { groups, hasDates: anyDated }
   }, [items, getDate])
+}
+
+/**
+ * Estimate the rendered pixel height of a group so the feed can reserve space
+ * for groups that aren't mounted yet.
+ */
+export const estimateGroupHeight = (group, { columns, cardHeight, gap, headerHeight }) => {
+  const cols = Math.max(1, columns)
+  const rows = Math.max(1, Math.ceil(group.count / cols))
+  return headerHeight + rows * (cardHeight + gap) + (group.isFirstOfYear ? 56 : 0)
 }

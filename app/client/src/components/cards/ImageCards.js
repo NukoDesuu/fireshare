@@ -6,6 +6,7 @@ import ImageIcon from '@mui/icons-material/Image'
 import SensorsIcon from '@mui/icons-material/Sensors'
 import MasonryImageCard from './MasonryImageCard'
 import MediaGroupHeader from '../ui/MediaGroupHeader'
+import TimelineGroupSection from '../ui/TimelineGroupSection'
 import { ImageService } from '../../services'
 
 // Stable per-image delay derived from image ID so it doesn't change across re-renders
@@ -165,7 +166,11 @@ const ImageCards = React.memo(
     editMode = false,
     selectedImages,
     onImageSelect,
-    groups = null, // when provided, render grouped with sticky headers
+    // Timeline mode: `layout` is [{ ...group, top, height, live }] from
+    // useTimelineLayout. Live groups render their cards; the rest are spacers
+    // of their estimated height so the scroll height stays stable.
+    layout = null,
+    onGroupMeasure = null,
     groupHeaderOffset = 0,
   }) => {
     const [imgs, setImages] = React.useState(images || [])
@@ -285,31 +290,41 @@ const ImageCards = React.memo(
 
         {imgs.length === 0 && EMPTY_STATE()}
 
-        {/* Grouped (timeline) render */}
-        {imgs.length > 0 && groups && groups.length > 0 && (
+        {/* Timeline (windowed, grouped) render */}
+        {imgs.length > 0 && layout && layout.length > 0 && (
           <Box ref={containerRef} data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
-            {groups.map((g) => (
-              <Box key={g.key} component="section" data-group-key={g.key}>
-                <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
-                <MasonryBlock
-                  items={g.items}
-                  columnCount={columnCount}
-                  listVersion={listVersion}
-                  editMode={editMode}
-                  onImageSelect={onImageSelect}
-                  openImage={openImage}
-                  memoizedHandleAlert={memoizedHandleAlert}
-                  authenticated={authenticated}
-                  handleDelete={handleDelete}
-                  selectedImages={selectedImages}
+            {layout.map((g) =>
+              g.live ? (
+                <TimelineGroupSection key={g.key} groupKey={g.key} onMeasure={onGroupMeasure}>
+                  <MediaGroupHeader group={g} topOffset={groupHeaderOffset} />
+                  <MasonryBlock
+                    items={g.items}
+                    columnCount={columnCount}
+                    listVersion={listVersion}
+                    editMode={editMode}
+                    onImageSelect={onImageSelect}
+                    openImage={openImage}
+                    memoizedHandleAlert={memoizedHandleAlert}
+                    authenticated={authenticated}
+                    handleDelete={handleDelete}
+                    selectedImages={selectedImages}
+                  />
+                </TimelineGroupSection>
+              ) : (
+                <Box
+                  key={g.key}
+                  component="section"
+                  data-group-key={g.key}
+                  sx={{ height: g.height }}
+                  aria-hidden
                 />
-              </Box>
-            ))}
+              ),
+            )}
           </Box>
         )}
 
         {/* Flat render */}
-        {imgs.length > 0 && !(groups && groups.length > 0) && (
+        {imgs.length > 0 && !(layout && layout.length > 0) && (
           <Box ref={containerRef} sx={{ columnCount, columnGap: '8px' }}>
             {imgs.map((img) => (
               <LazyImageCard

@@ -35,8 +35,9 @@ import MediaTypeToggle from '../components/ui/MediaTypeToggle'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
 import MediaGroupHeader from '../components/ui/MediaGroupHeader'
+import TimelineGroupSection from '../components/ui/TimelineGroupSection'
 import useMediaGroups from '../common/useMediaGroups'
-import useTimelineGeometry from '../components/ui/useTimelineGeometry'
+import useTimelineLayout from '../components/ui/useTimelineLayout'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -337,15 +338,12 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
     setScrollEl(el)
     if (el) setRailTop(Math.max(0, Math.round(el.getBoundingClientRect().top)))
   }, [])
-  // grouped mode renders all sections, so keep visibleCount maxed for measurement
-  React.useEffect(() => {
-    if (showTimeline) setVisibleCount(sortedMedia.length)
-  }, [showTimeline, sortedMedia.length])
-  const geo = useTimelineGeometry(showTimeline ? scrollEl : null, mediaGroups, [
-    sortedMedia,
-    cardSize,
-    showTimeline,
-  ])
+  const tl = useTimelineLayout(showTimeline ? scrollEl : null, mediaGroups, {
+    cardWidth: cardSize || 300,
+    cardAspect: 0.86,
+    gap: 16,
+    headerHeight: 42,
+  })
 
   const totalSelected = selectedVideos.size + selectedImages.size
 
@@ -614,15 +612,25 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
               </motion.div>
             )
 
-            if (showTimeline) {
+            if (showTimeline && tl.layout.length > 0) {
               return (
                 <Box data-timeline-content sx={{ pr: { xs: '24px', sm: '40px' } }}>
-                  {mediaGroups.map((g) => (
-                    <Box key={g.key} component="section" data-group-key={g.key}>
-                      <MediaGroupHeader group={g} topOffset={8} />
-                      <Box sx={gridSx}>{g.items.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
-                    </Box>
-                  ))}
+                  {tl.layout.map((g) =>
+                    g.live ? (
+                      <TimelineGroupSection key={g.key} groupKey={g.key} onMeasure={tl.recordHeight}>
+                        <MediaGroupHeader group={g} topOffset={8} />
+                        <Box sx={gridSx}>{g.items.map((m, i) => renderMedia(m, g.startIndex + i))}</Box>
+                      </TimelineGroupSection>
+                    ) : (
+                      <Box
+                        key={g.key}
+                        component="section"
+                        data-group-key={g.key}
+                        sx={{ height: g.height }}
+                        aria-hidden
+                      />
+                    ),
+                  )}
                 </Box>
               )
             }
@@ -635,11 +643,11 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
 
       {showTimeline && (
         <TimelineScrubber
-          scrollEl={scrollEl}
-          segments={geo.segments}
-          contentHeight={geo.contentHeight}
-          maxScroll={geo.maxScroll}
-          scrollTop={geo.scrollTop}
+          layout={tl.layout}
+          contentHeight={tl.contentHeight}
+          maxScroll={tl.maxScroll}
+          scrollTop={tl.scrollTop}
+          onScrollTo={tl.scrollToOffset}
           topOffset={railTop}
         />
       )}
