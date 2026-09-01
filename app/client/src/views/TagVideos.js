@@ -8,6 +8,7 @@ import VideoCards from '../components/cards/VideoCards'
 import ImageCards from '../components/cards/ImageCards'
 import EditImageModal from '../components/modal/EditImageModal'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
+import MediaTypeToggle from '../components/ui/MediaTypeToggle'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import { SORT_OPTIONS } from '../common/constants'
 import { sortSelectTheme as selectSortTheme } from '../common/reactSelectThemes'
@@ -23,6 +24,7 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
   const [tag, setTag] = React.useState(null)
   const [loading, setLoading] = React.useState(true)
   const [sortOrder, setSortOrder] = React.useState(SORT_OPTIONS?.[0] || { value: 'newest', label: 'Newest' })
+  const [mediaFilter, setMediaFilter] = React.useState('all')
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
   const [currentClipIndex, setCurrentClipIndex] = React.useState(0)
   const videoRefs = React.useRef([])
@@ -137,16 +139,24 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
     <>
       {toolbarTarget &&
         ReactDOM.createPortal(
-          <Box sx={{ minWidth: { xs: 120, sm: 150 } }}>
-            <Select
-              value={sortOrder}
-              options={SORT_OPTIONS}
-              onChange={setSortOrder}
-              styles={selectSortTheme}
-              menuPortalTarget={document.body}
-              menuPosition="fixed"
-              blurInputOnSelect
-              isSearchable={false}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap' }}>
+            <Box sx={{ minWidth: { xs: 120, sm: 150 } }}>
+              <Select
+                value={sortOrder}
+                options={SORT_OPTIONS}
+                onChange={setSortOrder}
+                styles={selectSortTheme}
+                menuPortalTarget={document.body}
+                menuPosition="fixed"
+                blurInputOnSelect
+                isSearchable={false}
+              />
+            </Box>
+            <MediaTypeToggle
+              value={mediaFilter}
+              onChange={setMediaFilter}
+              hasVideos={videos.length > 0}
+              hasImages={images.length > 0}
             />
           </Box>,
           toolbarTarget,
@@ -253,13 +263,13 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
       </Box>
 
       <Box sx={{ p: 3 }}>
-        {sortedVideos.length > 0 && (
+        {mediaFilter !== 'images' && sortedVideos.length > 0 && (
           <VideoCards videos={sortedVideos} authenticated={authenticated} size={cardSize} feedView={false} />
         )}
 
-        {filteredImages.length > 0 && (
-          <Box sx={{ mt: sortedVideos.length > 0 ? 4 : 0 }}>
-            {sortedVideos.length > 0 && (
+        {mediaFilter !== 'videos' && filteredImages.length > 0 && (
+          <Box sx={{ mt: mediaFilter === 'all' && sortedVideos.length > 0 ? 4 : 0 }}>
+            {mediaFilter === 'all' && sortedVideos.length > 0 && (
               <Typography
                 sx={{
                   fontSize: 12,

@@ -157,19 +157,40 @@ export const getPublicImageUrl = () => {
 /**
  * Gets the URL for a game asset (hero, banner, logo, icon).
  * In nginx/prod mode uses /_content/game_assets/; in dev uses /api/game/assets/.
- * @param {number} steamgriddbId - SteamGridDB game ID
+ * @param {number|string} gameKey - SteamGridDB game ID, or a custom game's slug
  * @param {string} slot - Asset slot name, e.g. 'hero_1', 'logo_1', 'icon_1'
  * @param {string|number} [cacheBuster] - Optional cache-busting value
  * @returns {string} Asset URL
  */
-export const getGameAssetUrl = (steamgriddbId, slot, cacheBuster) => {
+export const getGameAssetUrl = (gameKey, slot, cacheBuster) => {
   const SERVED_BY = getServedBy()
   const base =
-    SERVED_BY === 'nginx'
-      ? `/_content/game_assets/${steamgriddbId}`
-      : `/api/game/assets/${steamgriddbId}`
+    SERVED_BY === 'nginx' ? `/_content/game_assets/${gameKey}` : `/api/game/assets/${gameKey}`
   const url = `${base}/${slot}.webp`
   return cacheBuster ? `${url}?v=${cacheBuster}` : url
+}
+
+/**
+ * Deterministic pleasant hex colour from a string — mirrors the server-side
+ * GameMetadata._default_color so a game's colour block looks the same whether
+ * the value comes from the API or is derived client-side.
+ */
+export const colorFromName = (name) => {
+  let h = 0
+  for (const ch of name || 'game') h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  const hue = h % 360
+  // HSL(hue, 55%, 42%)
+  const s = 0.55
+  const l = 0.42
+  const a = s * Math.min(l, 1 - l)
+  const f = (n) => {
+    const k = (n + hue / 30) % 12
+    const c = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return Math.round(255 * c)
+      .toString(16)
+      .padStart(2, '0')
+  }
+  return `#${f(0)}${f(8)}${f(4)}`
 }
 
 /**

@@ -1,20 +1,10 @@
 import React from 'react'
-import { Box, Skeleton } from '@mui/material'
+import { Box, Typography } from '@mui/material'
 import ImageIcon from '@mui/icons-material/Image'
+import GameArt from './GameArt'
 
 const GameVideosHeader = ({ game, height = 200, editMode, onEditAssets }) => {
-  const bgUrl = game?.banner_url || game?.hero_url || null
-  const [imgLoaded, setImgLoaded] = React.useState(false)
-  const imgRef = React.useRef(null)
-
-  React.useEffect(() => {
-    setImgLoaded(false)
-    // Chromium serves cached images synchronously, firing onLoad before React attaches
-    // the handler. Check .complete after reset to catch that case.
-    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
-      setImgLoaded(true)
-    }
-  }, [bgUrl])
+  const hasBanner = Boolean(game?.banner_url || game?.hero_url)
 
   return (
     <Box
@@ -26,39 +16,15 @@ const GameVideosHeader = ({ game, height = 200, editMode, onEditAssets }) => {
         mb: 2,
       }}
     >
-      {bgUrl && (
-        <>
-          <Skeleton
-            variant="rectangular"
-            animation="wave"
-            sx={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              opacity: imgLoaded ? 0 : 1,
-              transition: 'opacity 0.3s ease',
-            }}
-          />
-          <Box
-            component="img"
-            ref={imgRef}
-            src={bgUrl}
-            onLoad={() => setImgLoaded(true)}
-            sx={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              objectPosition: 'center',
-              opacity: imgLoaded ? 0.7 : 0,
-              transition: 'opacity 0.3s ease',
-              pointerEvents: 'none',
-            }}
-          />
-        </>
-      )}
+      {/* Background: banner art, or the colour block via GameArt */}
+      <Box sx={{ position: 'absolute', inset: 0 }}>
+        <GameArt
+          game={game}
+          slot={game?.banner_url ? 'banner' : 'hero'}
+          showName={!hasBanner}
+          sx={{ opacity: hasBanner ? 0.7 : 1 }}
+        />
+      </Box>
       <Box
         sx={{
           position: 'relative',
@@ -69,7 +35,7 @@ const GameVideosHeader = ({ game, height = 200, editMode, onEditAssets }) => {
           px: 3,
         }}
       >
-        {game?.logo_url && (
+        {game?.logo_url ? (
           <Box
             component="img"
             src={game.logo_url}
@@ -79,7 +45,20 @@ const GameVideosHeader = ({ game, height = 200, editMode, onEditAssets }) => {
               objectFit: 'contain',
             }}
           />
-        )}
+        ) : hasBanner ? (
+          <Typography
+            sx={{
+              fontWeight: 800,
+              fontSize: { xs: 28, sm: 44 },
+              color: 'white',
+              letterSpacing: '-0.02em',
+              textShadow: '0 2px 16px rgba(0,0,0,0.5)',
+              fontFamily: '"Montserrat",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+            }}
+          >
+            {game?.name}
+          </Typography>
+        ) : null}
       </Box>
       {editMode && game && (
         <Box

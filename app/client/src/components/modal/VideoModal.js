@@ -45,6 +45,7 @@ import { ConfigService, VideoService, GameService, TagService } from '../../serv
 import SnackbarAlert from '../alert/SnackbarAlert'
 import VideoJSPlayer from '../player/VideoJSPlayer'
 import GameSearch from '../game/GameSearch'
+import CustomGameDialog from '../game/CustomGameDialog'
 import SuggestionCard from '../cards/SuggestionCard'
 import WaveformCropper from './WaveformCropper'
 
@@ -451,6 +452,9 @@ const VideoModal = ({
     }
   }, [open])
 
+  const [customGameOpen, setCustomGameOpen] = React.useState(false)
+  const [customGameSeed, setCustomGameSeed] = React.useState('')
+
   const handleGameLinked = async (game, warning) => {
     try {
       await GameService.linkVideoToGame(vid.video_id, game.id)
@@ -463,6 +467,11 @@ const VideoModal = ({
     } catch (err) {
       setAlert({ type: 'error', message: 'Failed to link game', open: true })
     }
+  }
+
+  const handleCustomGameCreated = async (game) => {
+    setCustomGameOpen(false)
+    await handleGameLinked(game)
   }
 
   const handleUnlinkGame = async () => {
@@ -982,13 +991,17 @@ const VideoModal = ({
                           </Box>
                           {selectedGame && (
                             <Box
-                              component={selectedGame.steamgriddb_id ? 'a' : 'div'}
+                              component={selectedGame.key || selectedGame.steamgriddb_id ? 'a' : 'div'}
                               href={
-                                selectedGame.steamgriddb_id
-                                  ? `${APP_ORIGIN}/games/${selectedGame.steamgriddb_id}`
+                                selectedGame.key || selectedGame.steamgriddb_id
+                                  ? `${APP_ORIGIN}/games/${selectedGame.key ?? selectedGame.steamgriddb_id}`
                                   : undefined
                               }
-                              onClick={selectedGame.steamgriddb_id ? (e) => e.stopPropagation() : undefined}
+                              onClick={
+                                selectedGame.key || selectedGame.steamgriddb_id
+                                  ? (e) => e.stopPropagation()
+                                  : undefined
+                              }
                               sx={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -1134,6 +1147,10 @@ const VideoModal = ({
                           >
                             <GameSearch
                               onGameLinked={handleGameLinked}
+                              onCreateCustom={(seed) => {
+                                setCustomGameSeed(seed)
+                                setCustomGameOpen(true)
+                              }}
                               onError={(err) =>
                                 setAlert({
                                   open: true,
@@ -1622,6 +1639,14 @@ const VideoModal = ({
           </motion.div>
         </Box>
       </Modal>
+      <CustomGameDialog
+        open={customGameOpen}
+        game={null}
+        seedName={customGameSeed}
+        onClose={() => setCustomGameOpen(false)}
+        onSaved={handleCustomGameCreated}
+        alertHandler={setAlert}
+      />
     </>
   )
 }

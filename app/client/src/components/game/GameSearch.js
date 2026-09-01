@@ -1,15 +1,18 @@
 import React from 'react'
-import { Autocomplete, TextField, InputAdornment, Box, CircularProgress } from '@mui/material'
+import { Autocomplete, TextField, InputAdornment, Box, CircularProgress, Typography } from '@mui/material'
+import AddIcon from '@mui/icons-material/Add'
 import { GameService } from '../../services'
 
 /**
  * Reusable game search autocomplete component
- * Searches SteamGridDB, creates game if needed, and calls onGameLinked callback
+ * Searches SteamGridDB, creates game if needed, and calls onGameLinked callback.
+ * Also offers a "create a custom game" row for games not on SteamGridDB.
  */
 const GameSearch = ({
   onGameLinked,
   onError,
   onWarning,
+  onCreateCustom,
   disabled = false,
   placeholder = 'Search for a game...',
   sx = {},
@@ -18,8 +21,10 @@ const GameSearch = ({
   const [gameOptions, setGameOptions] = React.useState([])
   const [gameSearchLoading, setGameSearchLoading] = React.useState(false)
   const [gameLinkLoading, setGameLinkLoading] = React.useState(false)
+  const [inputValue, setInputValue] = React.useState('')
 
   const searchGames = async (query) => {
+    setInputValue(query)
     if (!query || query.length < 2) {
       setGameOptions([])
       return
@@ -37,6 +42,13 @@ const GameSearch = ({
   const handleGameChange = async (_, newValue) => {
     if (!newValue) {
       setSelectedGame(null)
+      return
+    }
+
+    if (newValue.__custom) {
+      setSelectedGame(null)
+      setGameOptions([])
+      onCreateCustom?.(inputValue.trim())
       return
     }
 
@@ -97,14 +109,19 @@ const GameSearch = ({
     }
   }
 
+  const customRow = onCreateCustom
+    ? [{ __custom: true, id: '__custom__', name: inputValue.trim() ? `Create custom game "${inputValue.trim()}"` : 'Create a custom game…' }]
+    : []
+
   return (
     <Autocomplete
       fullWidth
       value={selectedGame}
       onChange={handleGameChange}
       onInputChange={(_, val) => searchGames(val)}
-      options={gameOptions}
+      options={[...gameOptions, ...customRow]}
       getOptionLabel={(option) => option.name || ''}
+      filterOptions={(opts) => opts}
       loading={gameSearchLoading}
       disabled={disabled || gameLinkLoading}
       slotProps={{
@@ -144,12 +161,28 @@ const GameSearch = ({
           }}
         />
       )}
-      renderOption={(props, option) => (
-        <Box component="li" {...props} key={option.id}>
-          {option.name}
-          {option.release_date && ` (${new Date(option.release_date * 1000).getFullYear()})`}
-        </Box>
-      )}
+      renderOption={(props, option) => {
+        const { key, ...rest } = props
+        if (option.__custom) {
+          return (
+            <Box
+              component="li"
+              key="__custom__"
+              {...rest}
+              sx={{ display: 'flex', alignItems: 'center', gap: 1, color: '#3399FF', fontStyle: 'italic' }}
+            >
+              <AddIcon fontSize="small" />
+              <Typography sx={{ fontSize: 14 }}>{option.name}</Typography>
+            </Box>
+          )
+        }
+        return (
+          <Box component="li" key={option.id} {...rest}>
+            {option.name}
+            {option.release_date && ` (${new Date(option.release_date * 1000).getFullYear()})`}
+          </Box>
+        )
+      }}
     />
   )
 }

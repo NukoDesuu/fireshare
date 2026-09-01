@@ -14,7 +14,6 @@ import {
   DialogContent,
   DialogActions,
   FormControlLabel,
-  Skeleton,
   useTheme,
   useMediaQuery,
 } from '@mui/material'
@@ -22,13 +21,17 @@ import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
 import CheckIcon from '@mui/icons-material/Check'
 import ImageIcon from '@mui/icons-material/Image'
+import AddIcon from '@mui/icons-material/Add'
 import { useNavigate } from 'react-router-dom'
 import { GameService } from '../services'
 import { dialogPaperSx, dialogTitleSx, helperTextSx, checkboxSx } from '../common/modalStyles'
 import { recordAssetBust, applyAssetBusts } from '../services/GameService'
 import { getGameAssetUrl } from '../common/utils'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
+import SnackbarAlert from '../components/alert/SnackbarAlert'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
+import GameArt from '../components/game/GameArt'
+import CustomGameDialog from '../components/game/CustomGameDialog'
 
 const Games = ({ authenticated, searchText }) => {
   const [games, setGames] = React.useState([])
@@ -39,7 +42,8 @@ const Games = ({ authenticated, searchText }) => {
   const [deleteAssociatedVideos, setDeleteAssociatedVideos] = React.useState(false)
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
   const [editingGame, setEditingGame] = React.useState(null)
-  const [loadedHeroes, setLoadedHeroes] = React.useState(new Set())
+  const [customDialog, setCustomDialog] = React.useState({ open: false, game: null })
+  const [alert, setAlert] = React.useState({ open: false })
   const navigate = useNavigate()
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
@@ -50,7 +54,7 @@ const Games = ({ authenticated, searchText }) => {
     return games.filter((game) => (game.name || '').toLowerCase().includes(searchText.toLowerCase()))
   }, [games, searchText])
 
-  React.useEffect(() => {
+  const loadGames = React.useCallback(() => {
     GameService.getGames()
       .then((res) => {
         setGames(applyAssetBusts(res.data))
@@ -61,6 +65,10 @@ const Games = ({ authenticated, searchText }) => {
         setLoading(false)
       })
   }, [])
+
+  React.useEffect(() => {
+    loadGames()
+  }, [loadGames])
 
   React.useEffect(() => {
     setToolbarTarget(document.getElementById('navbar-toolbar-extra'))
@@ -87,7 +95,7 @@ const Games = ({ authenticated, searchText }) => {
     if (allSelected) {
       setSelectedGames(new Set())
     } else {
-      setSelectedGames(new Set(filteredGames.map((g) => g.steamgriddb_id)))
+      setSelectedGames(new Set(filteredGames.map((g) => g.key)))
     }
   }
 
@@ -140,29 +148,38 @@ const Games = ({ authenticated, searchText }) => {
   }
 
   const handleAssetSaved = () => {
-    const editedId = editingGame?.steamgriddb_id
+    const editedKey = editingGame?.key
     const bust = Date.now()
-    recordAssetBust(editedId)
-    window.dispatchEvent(new CustomEvent('gameAssetsUpdated', { detail: { steamgriddbId: editedId, bust } }))
+    recordAssetBust(editedKey)
+    window.dispatchEvent(new CustomEvent('gameAssetsUpdated', { detail: { gameKey: editedKey, bust } }))
     setEditingGame(null)
     setGames((prev) =>
       prev.map((g) => {
-        if (g.steamgriddb_id !== editedId) return g
+        if (g.key !== editedKey) return g
+        const bustIf = (val, slot) => (val ? getGameAssetUrl(g.key, slot, bust) : val)
         return {
           ...g,
-          hero_url: getGameAssetUrl(g.steamgriddb_id, 'hero_1', bust),
-          banner_url: getGameAssetUrl(g.steamgriddb_id, 'hero_2', bust),
-          logo_url: getGameAssetUrl(g.steamgriddb_id, 'logo_1', bust),
-          icon_url: getGameAssetUrl(g.steamgriddb_id, 'icon_1', bust),
+          hero_url: bustIf(g.hero_url, 'hero_1'),
+          banner_url: bustIf(g.banner_url, 'hero_2'),
+          logo_url: bustIf(g.logo_url, 'logo_1'),
+          icon_url: bustIf(g.icon_url, 'icon_1'),
         }
       }),
     )
+  }
+
+  const handleCustomSaved = () => {
+    setCustomDialog({ open: false, game: null })
+    loadGames()
   }
 
   if (loading) return <LoadingSpinner />
 
   return (
     <Box>
+      <SnackbarAlert severity={alert.type} open={alert.open} setOpen={(open) => setAlert({ ...alert, open })}>
+        {alert.message}
+      </SnackbarAlert>
       <>
         {toolbarTarget
           ? ReactDOM.createPortal(
@@ -197,6 +214,24 @@ const Games = ({ authenticated, searchText }) => {
                         </Button>
                       </ButtonGroup>
                     ) : null}
+                    {!editMode && (
+                      <Button
+                        variant="outlined"
+                        startIcon={<AddIcon />}
+                        onClick={() => setCustomDialog({ open: true, game: null })}
+                        sx={{
+                          height: 38,
+                          flexShrink: 0,
+                          color: 'white',
+                          borderRadius: '8px',
+                          bgcolor: '#3399FF',
+                          whiteSpace: 'nowrap',
+                          '&:hover': { bgcolor: '#1976D2' },
+                        }}
+                      >
+                        {isMdDown ? 'New' : 'New Custom'}
+                      </Button>
+                    )}
                     <IconButton
                       onClick={handleEditModeToggle}
                       sx={{
@@ -224,7 +259,7 @@ const Games = ({ authenticated, searchText }) => {
         {[...filteredGames]
           .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
           .map((game, index) => {
-            const isSelected = selectedGames.has(game.steamgriddb_id)
+            const isSelected = selectedGames.has(game.key)
 
             return (
               <Grid item xs={12} sm={6} md={4} key={game.id}>
@@ -234,7 +269,7 @@ const Games = ({ authenticated, searchText }) => {
                   transition={{ duration: 0.3, delay: index * 0.05 }}
                 >
                   <Box
-                    onClick={() => handleGameClick(game.steamgriddb_id)}
+                    onClick={() => handleGameClick(game.key)}
                     sx={{
                       position: 'relative',
                       height: 170,
@@ -256,7 +291,7 @@ const Games = ({ authenticated, searchText }) => {
                         checked={isSelected}
                         onChange={(e) => {
                           e.stopPropagation()
-                          handleGameSelect(game.steamgriddb_id)
+                          handleGameSelect(game.key)
                         }}
                         sx={{
                           position: 'absolute',
@@ -273,13 +308,14 @@ const Games = ({ authenticated, searchText }) => {
                       />
                     ) : null}
 
-                    {/* Edit assets button (edit mode only) */}
+                    {/* Edit button (edit mode only) */}
                     {editMode ? (
                       <IconButton
                         size="small"
                         onClick={(e) => {
                           e.stopPropagation()
-                          setEditingGame(game)
+                          if (game.is_custom) setCustomDialog({ open: true, game })
+                          else setEditingGame(game)
                         }}
                         sx={{
                           position: 'absolute',
@@ -291,43 +327,13 @@ const Games = ({ authenticated, searchText }) => {
                           '&:hover': { bgcolor: '#000000D9' },
                         }}
                       >
-                        <ImageIcon fontSize="small" />
+                        {game.is_custom ? <EditIcon fontSize="small" /> : <ImageIcon fontSize="small" />}
                       </IconButton>
                     ) : null}
 
-                    {game.hero_url && (
-                      <>
-                        <Skeleton
-                          variant="rectangular"
-                          animation="wave"
-                          sx={{
-                            position: 'absolute',
-                            inset: 0,
-                            width: '100%',
-                            height: '100%',
-                            opacity: loadedHeroes.has(game.id) ? 0 : 1,
-                            transition: 'opacity 0.3s ease',
-                          }}
-                        />
-                        <Box
-                          component="img"
-                          src={game.hero_url}
-                          onLoad={() => setLoadedHeroes((prev) => new Set([...prev, game.id]))}
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none'
-                          }}
-                          sx={{
-                            width: '100%',
-                            height: '100%',
-                            objectFit: 'cover',
-                            position: 'absolute',
-                            filter: 'brightness(0.7)',
-                            opacity: loadedHeroes.has(game.id) ? 1 : 0,
-                            transition: 'opacity 0.3s ease',
-                          }}
-                        />
-                      </>
-                    )}
+                    <Box sx={{ position: 'absolute', inset: 0 }}>
+                      <GameArt game={game} slot="hero" sx={{ filter: 'brightness(0.72)' }} />
+                    </Box>
                     {game.logo_url && (
                       <Box
                         component="img"
@@ -347,6 +353,26 @@ const Games = ({ authenticated, searchText }) => {
                         }}
                       />
                     )}
+                    {game.is_custom && (
+                      <Typography
+                        sx={{
+                          position: 'absolute',
+                          bottom: 6,
+                          right: 8,
+                          zIndex: 1,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          letterSpacing: '0.08em',
+                          textTransform: 'uppercase',
+                          color: 'rgba(255,255,255,0.6)',
+                          bgcolor: '#00000066',
+                          px: 0.6,
+                          borderRadius: '4px',
+                        }}
+                      >
+                        Custom
+                      </Typography>
+                    )}
                   </Box>
                 </motion.div>
               </Grid>
@@ -354,12 +380,21 @@ const Games = ({ authenticated, searchText }) => {
           })}
       </Grid>
 
-      {/* Edit Game Assets Modal */}
+      {/* Edit Game Assets Modal (SteamGridDB games) */}
       <EditGameAssetsModal
         game={editingGame}
         open={!!editingGame}
         onClose={() => setEditingGame(null)}
         onSaved={handleAssetSaved}
+      />
+
+      {/* Create / edit custom game */}
+      <CustomGameDialog
+        open={customDialog.open}
+        game={customDialog.game}
+        onClose={() => setCustomDialog({ open: false, game: null })}
+        onSaved={handleCustomSaved}
+        alertHandler={setAlert}
       />
 
       {/* Delete Confirmation Dialog */}

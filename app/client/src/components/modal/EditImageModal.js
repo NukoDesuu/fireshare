@@ -26,6 +26,7 @@ import { ImageService, TagService } from '../../services'
 import { getPublicImageUrl, getImageUrl } from '../../common/utils'
 import { labelSx, inputSx, dialogPaperSx } from '../../common/modalStyles'
 import GameSearch from '../game/GameSearch'
+import CustomGameDialog from '../game/CustomGameDialog'
 import TagChip from '../ui/TagChip'
 import DateField from './DateField'
 
@@ -214,6 +215,9 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
     })
   }
 
+  const [customGameOpen, setCustomGameOpen] = React.useState(false)
+  const [customGameSeed, setCustomGameSeed] = React.useState('')
+
   const handleGameLinked = async (game, warning) => {
     try {
       await ImageService.linkGame(imageId, game.id)
@@ -226,6 +230,11 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
     } catch (err) {
       alertHandler?.({ open: true, type: 'error', message: 'Failed to link game' })
     }
+  }
+
+  const handleCustomGameCreated = async (game) => {
+    setCustomGameOpen(false)
+    await handleGameLinked(game)
   }
 
   const handleUnlinkGame = async () => {
@@ -328,6 +337,7 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
   if (!image) return null
 
   return (
+    <>
     <Modal
       open={open && imgLoaded}
       onClose={handleClose}
@@ -635,6 +645,10 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
                   >
                     <GameSearch
                       onGameLinked={handleGameLinked}
+                      onCreateCustom={(seed) => {
+                        setCustomGameSeed(seed)
+                        setCustomGameOpen(true)
+                      }}
                       onError={(err) =>
                         alertHandler?.({
                           open: true,
@@ -765,6 +779,15 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
         </Box>
       </Box>
     </Modal>
+    <CustomGameDialog
+      open={customGameOpen}
+      game={null}
+      seedName={customGameSeed}
+      onClose={() => setCustomGameOpen(false)}
+      onSaved={handleCustomGameCreated}
+      alertHandler={alertHandler}
+    />
+    </>
   )
 }
 

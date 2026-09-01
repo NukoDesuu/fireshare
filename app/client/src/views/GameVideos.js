@@ -31,8 +31,10 @@ import CompactImageCard from '../components/cards/CompactImageCard'
 import EditImageModal from '../components/modal/EditImageModal'
 import GameVideosHeader from '../components/game/GameVideosHeader'
 import GameSearch from '../components/game/GameSearch'
+import MediaTypeToggle from '../components/ui/MediaTypeToggle'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
+import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import { SORT_OPTIONS } from '../common/constants'
 import { sortSelectTheme as selectSortTheme } from '../common/reactSelectThemes'
@@ -54,6 +56,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
   const [game, setGame] = React.useState(null)
   const [loading, setLoading] = React.useState(true)
   const [sortOrder, setSortOrder] = React.useState(SORT_OPTIONS?.[0] || { value: 'newest', label: 'Newest' })
+  const [mediaFilter, setMediaFilter] = React.useState('all') // all | videos | images
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
   const [alert, setAlert] = React.useState({ open: false })
 
@@ -69,6 +72,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
 
   // Cover art editing
   const [editingAssets, setEditingAssets] = React.useState(false)
+  const [editingCustomGame, setEditingCustomGame] = React.useState(false)
 
   const [visibleCount, setVisibleCount] = React.useState(PAGE_SIZE)
   const sentinelRef = React.useRef()
@@ -83,7 +87,9 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
   React.useEffect(() => {
     Promise.all([GameService.getGames(), GameService.getGameVideos(gameId), GameService.getGameImages(gameId)])
       .then(([gamesRes, videosRes, imagesRes]) => {
-        const foundGame = applyAssetBusts(gamesRes.data).find((g) => g.steamgriddb_id === parseInt(gameId))
+        const foundGame = applyAssetBusts(gamesRes.data).find(
+          (g) => String(g.key ?? g.steamgriddb_id) === String(gameId),
+        )
         setGame(foundGame)
         const fetchedVideos = videosRes.data || []
         setVideos(fetchedVideos)
@@ -223,20 +229,25 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
 
   // ── Cover art handlers ────────────────────────────────────────────────────
 
-  const handleAssetSaved = () => {
+  const handleAssetSaved = (updatedGame) => {
     const bust = Date.now()
-    const parsedGameId = parseInt(gameId)
-    recordAssetBust(parsedGameId)
-    window.dispatchEvent(new CustomEvent('gameAssetsUpdated', { detail: { steamgriddbId: parsedGameId, bust } }))
+    const key = updatedGame?.key ?? game?.key ?? gameId
+    recordAssetBust(key)
+    window.dispatchEvent(new CustomEvent('gameAssetsUpdated', { detail: { gameKey: key, bust } }))
     setEditingAssets(false)
     setGame((prev) => {
       if (!prev) return prev
+      // Prefer the fresh game object from the upload response (knows which
+      // slots now exist); otherwise bust whatever slots we already had.
+      const src = updatedGame || prev
+      const bustIf = (val, slot) => (val ? getGameAssetUrl(key, slot, bust) : val)
       return {
         ...prev,
-        hero_url: getGameAssetUrl(prev.steamgriddb_id, 'hero_1', bust),
-        banner_url: getGameAssetUrl(prev.steamgriddb_id, 'hero_2', bust),
-        logo_url: getGameAssetUrl(prev.steamgriddb_id, 'logo_1', bust),
-        icon_url: getGameAssetUrl(prev.steamgriddb_id, 'icon_1', bust),
+        ...updatedGame,
+        hero_url: bustIf(src.hero_url, 'hero_1'),
+        banner_url: bustIf(src.banner_url, 'hero_2'),
+        logo_url: bustIf(src.logo_url, 'logo_1'),
+        icon_url: bustIf(src.icon_url, 'icon_1'),
       }
     })
   }
@@ -274,7 +285,13 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
         views: img.view_count || 0,
       })),
     ]
-    return tagged.sort((a, b) => {
+    const filtered =
+      mediaFilter === 'videos'
+        ? tagged.filter((m) => m.type === 'video')
+        : mediaFilter === 'images'
+          ? tagged.filter((m) => m.type === 'image')
+          : tagged
+    return filtered.sort((a, b) => {
       if (sortOrder.value === 'most_views') return b.views - a.views
       if (sortOrder.value === 'least_views') return a.views - b.views
       if (sortOrder.value === 'name_asc' || sortOrder.value === 'name_desc') {
@@ -283,7 +300,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
       }
       return sortOrder.value === 'newest' ? b.date - a.date : a.date - b.date
     })
-  }, [sortedVideos, filteredImages, sortOrder])
+  }, [sortedVideos, filteredImages, sortOrder, mediaFilter])
 
   React.useEffect(() => {
     setVisibleCount(PAGE_SIZE)
@@ -405,6 +422,14 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
                 />
               </Box>
             )}
+            {!(editMode && isMdDown) && (
+              <MediaTypeToggle
+                value={mediaFilter}
+                onChange={setMediaFilter}
+                hasVideos={videos.length > 0}
+                hasImages={images.length > 0}
+              />
+            )}
             {authenticated && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
                 {editMode && (
@@ -462,7 +487,11 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
           toolbarTarget,
         )}
 
-      <GameVideosHeader game={game} editMode={editMode} onEditAssets={() => setEditingAssets(true)} />
+      <GameVideosHeader
+        game={game}
+        editMode={editMode}
+        onEditAssets={() => (game?.is_custom ? setEditingCustomGame(true) : setEditingAssets(true))}
+      />
       <VideoModal
         open={videoModal.open}
         onClose={() => setVideoModal({ open: false })}
@@ -663,13 +692,25 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
         </DialogActions>
       </Dialog>
 
-      {/* Cover Art Modal */}
+      {/* Cover Art Modal (SteamGridDB games) */}
       <EditGameAssetsModal
         game={game}
         open={editingAssets}
         onClose={() => setEditingAssets(false)}
         onSaved={handleAssetSaved}
         bannerOnly
+      />
+
+      {/* Edit custom game (name / colour / image) */}
+      <CustomGameDialog
+        open={editingCustomGame}
+        game={game}
+        onClose={() => setEditingCustomGame(false)}
+        onSaved={(updated) => {
+          setEditingCustomGame(false)
+          handleAssetSaved(updated)
+        }}
+        alertHandler={setAlert}
       />
     </>
   )

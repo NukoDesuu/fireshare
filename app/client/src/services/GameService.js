@@ -1,23 +1,28 @@
 import Api from './Api'
 import { getGameAssetUrl } from '../common/utils'
 
-// Module-level map: steamgriddb_id -> bust timestamp, persists across navigation
+// Module-level map: game key (steamgriddb_id or slug) -> bust timestamp,
+// persists across navigation.
 const _assetBusts = {}
 
-export const recordAssetBust = (steamgriddbId) => {
-  _assetBusts[steamgriddbId] = Date.now()
+export const recordAssetBust = (gameKey) => {
+  _assetBusts[gameKey] = Date.now()
 }
 
 export const applyAssetBusts = (games) => {
   return games.map((g) => {
-    const bust = _assetBusts[g.steamgriddb_id]
+    const key = g.key ?? g.steamgriddb_id
+    const bust = _assetBusts[key]
     if (!bust) return g
+    // Only bust slots the API says exist — keep nulls null so the UI still
+    // knows to fall back to the colour block.
+    const bustIf = (val, slot) => (val ? getGameAssetUrl(key, slot, bust) : val)
     return {
       ...g,
-      hero_url: getGameAssetUrl(g.steamgriddb_id, 'hero_1', bust),
-      banner_url: getGameAssetUrl(g.steamgriddb_id, 'hero_2', bust),
-      logo_url: getGameAssetUrl(g.steamgriddb_id, 'logo_1', bust),
-      icon_url: getGameAssetUrl(g.steamgriddb_id, 'icon_1', bust),
+      hero_url: bustIf(g.hero_url, 'hero_1'),
+      banner_url: bustIf(g.banner_url, 'hero_2'),
+      logo_url: bustIf(g.logo_url, 'logo_1'),
+      icon_url: bustIf(g.icon_url, 'icon_1'),
     }
   })
 }
@@ -51,6 +56,20 @@ const service = {
   createGame(gameData) {
     return Api().post('/api/games', gameData)
   },
+  createCustomGame({ name, color, release_date }) {
+    return Api().post('/api/games', { name, color, release_date })
+  },
+  updateGame(gameKey, data) {
+    return Api().put(`/api/games/${gameKey}`, data)
+  },
+  uploadCustomAsset(gameKey, assetType, file) {
+    const form = new FormData()
+    form.append('asset_type', assetType)
+    form.append('file', file)
+    return Api().put(`/api/games/${gameKey}/custom-asset`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
   linkVideoToGame(videoId, gameId) {
     return Api().post(`/api/videos/${videoId}/game`, {
       game_id: gameId,
@@ -62,8 +81,8 @@ const service = {
   unlinkVideoFromGame(videoId) {
     return Api().delete(`/api/videos/${videoId}/game`)
   },
-  deleteGame(gameId, deleteVideos = false) {
-    return Api().delete(`/api/games/${gameId}`, {
+  deleteGame(gameKey, deleteVideos = false) {
+    return Api().delete(`/api/games/${gameKey}`, {
       params: {
         delete_videos: deleteVideos,
       },

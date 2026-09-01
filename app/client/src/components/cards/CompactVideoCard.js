@@ -825,7 +825,7 @@ const CompactVideoCard = ({
           {game && (
             <Box
               component={game.icon_url ? 'a' : 'div'}
-              href={game.icon_url ? `${APP_ORIGIN}/games/${game.steamgriddb_id}` : undefined}
+              href={game.icon_url ? `${APP_ORIGIN}/games/${game.key ?? game.steamgriddb_id}` : undefined}
               onClick={game.icon_url ? (e) => e.stopPropagation() : undefined}
               sx={{ flexShrink: 0, lineHeight: 0, alignSelf: 'flex-start', width: 40, height: 40 }}
             >
@@ -940,9 +940,13 @@ const CompactVideoCard = ({
             {gameName && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.25 }}>
                 <Typography
-                  component={game?.steamgriddb_id ? 'a' : 'span'}
-                  href={game?.steamgriddb_id ? `${APP_ORIGIN}/games/${game.steamgriddb_id}` : undefined}
-                  onClick={game?.steamgriddb_id ? (e) => e.stopPropagation() : undefined}
+                  component={game?.key || game?.steamgriddb_id ? 'a' : 'span'}
+                  href={
+                    game?.key || game?.steamgriddb_id
+                      ? `${APP_ORIGIN}/games/${game.key ?? game.steamgriddb_id}`
+                      : undefined
+                  }
+                  onClick={game?.key || game?.steamgriddb_id ? (e) => e.stopPropagation() : undefined}
                   sx={{
                     fontSize: 14,
                     color: '#FFFFFFB3',
