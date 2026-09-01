@@ -32,7 +32,7 @@ import useTimelineLayout from '../components/ui/useTimelineLayout'
 import useTimelineAnchor from '../components/ui/useTimelineAnchor'
 import BulkDateDialog from '../components/modal/BulkDateDialog'
 import BulkAttributeDialog from '../components/modal/BulkAttributeDialog'
-import { VideoService, GameService, TagService } from '../services'
+import { VideoService, GameService, TagService, AttributeService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import TagChip from '../components/ui/TagChip'
@@ -40,8 +40,13 @@ import TagChip from '../components/ui/TagChip'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
-import { SORT_OPTIONS } from '../common/constants'
+import { SORT_OPTIONS, VIDEO_SORT_OPTIONS } from '../common/constants'
 import { inputSx, dialogPaperSx, dialogTitleSx } from '../common/modalStyles'
+import FacetFilterDrawer, {
+  buildEmptyFilter,
+  isFilterActive,
+  filterCount,
+} from '../components/modal/FacetFilterDrawer'
 
 const getVideoDate = (v) => v?.recorded_at || null
 
@@ -86,6 +91,13 @@ const Dashboard = ({
   const [selectedTagsForBulk, setSelectedTagsForBulk] = React.useState([])
   const [tagInputValueBulk, setTagInputValueBulk] = React.useState('')
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
+  // Faceted filter drawer
+  const [filterOpen, setFilterOpen] = React.useState(false)
+  const [filterSpec, setFilterSpec] = React.useState(buildEmptyFilter())
+  const [searchResultIds, setSearchResultIds] = React.useState(null) // null = no filter active
+  const [searchFacets, setSearchFacets] = React.useState(null)
+  const [searchTotal, setSearchTotal] = React.useState(null)
+  const [searchLoading, setSearchLoading] = React.useState(false)
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
 
@@ -201,19 +213,55 @@ const Dashboard = ({
   // Use folder from Navbar props (falls back to All Videos)
   const folder = selectedFolder || { value: 'All Videos', label: 'All Videos' }
 
+  // ── Faceted filter: run the backend search whenever the spec changes ───────
+  const filterOn = isFilterActive(filterSpec)
+  React.useEffect(() => {
+    if (!filterOn) {
+      setSearchResultIds(null)
+      setSearchFacets(null)
+      setSearchTotal(null)
+      return
+    }
+    let cancelled = false
+    setSearchLoading(true)
+    const t = setTimeout(() => {
+      AttributeService.search({ media_type: 'video', ...filterSpec, limit: 5000 })
+        .then((r) => {
+          if (cancelled) return
+          setSearchResultIds(new Set((r.data.items || []).map((v) => v.video_id)))
+          setSearchFacets(r.data.facets || null)
+          setSearchTotal(r.data.total ?? null)
+        })
+        .catch(() => {
+          if (!cancelled) setSearchResultIds(new Set())
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false)
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+  }, [filterSpec, filterOn])
+
   // Get the filtered videos based on folder selection
   const displayVideos = React.useMemo(() => {
-    if (folder.value === 'All Videos') {
-      return filteredVideos
+    let base = filteredVideos || []
+    if (searchResultIds) {
+      base = base.filter((v) => searchResultIds.has(v.video_id))
     }
-    return filteredVideos?.filter(
+    if (folder.value === 'All Videos') {
+      return base
+    }
+    return base.filter(
       (v) =>
         v.path
           .split('/')
           .slice(0, -1)
           .filter((f) => f !== '')[0] === folder.value,
     )
-  }, [filteredVideos, folder])
+  }, [filteredVideos, folder, searchResultIds])
 
   // Sort videos by recorded date or views
   const sortedVideos = React.useMemo(() => {
@@ -229,6 +277,10 @@ const Dashboard = ({
         const nameB = (b.info?.title || '').toLowerCase()
         const cmp = nameA.localeCompare(nameB)
         return dateSortOrder.value === 'name_asc' ? cmp : -cmp
+      } else if (dateSortOrder.value === 'longest' || dateSortOrder.value === 'shortest') {
+        const da = a.info?.duration || 0
+        const db_ = b.info?.duration || 0
+        return dateSortOrder.value === 'longest' ? db_ - da : da - db_
       } else {
         const dateA = a.recorded_at ? new Date(a.recorded_at) : new Date(0)
         const dateB = b.recorded_at ? new Date(b.recorded_at) : new Date(0)
@@ -545,7 +597,7 @@ const Dashboard = ({
                 <Box sx={{ minWidth: { xs: 120, sm: 150 } }}>
                   <Select
                     value={dateSortOrder}
-                    options={SORT_OPTIONS}
+                    options={VIDEO_SORT_OPTIONS}
                     onChange={setDateSortOrder}
                     styles={selectFolderTheme}
                     menuPortalTarget={document.body}
@@ -558,6 +610,20 @@ const Dashboard = ({
             )}
             {authenticated && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
+                {!editMode && (
+                  <OutlinedIconButton
+                    icon={<TuneIcon sx={{ fontSize: 16 }} />}
+                    onClick={() => setFilterOpen(true)}
+                    sx={
+                      filterOn
+                        ? { color: '#2684FF', borderColor: '#2684FF88', bgcolor: '#2684FF14' }
+                        : undefined
+                    }
+                    title="Filter"
+                  >
+                    {!isMdDown ? `Filters${filterOn ? ` (${filterCount(filterSpec)})` : ''}` : filterOn ? filterCount(filterSpec) : null}
+                  </OutlinedIconButton>
+                )}
                 {editMode && (
                   <Box sx={{ display: 'flex', gap: 1, flexShrink: 1, minWidth: 0 }}>
                     <OutlinedIconButton onClick={handleSelectAllToggle}>
@@ -862,6 +928,16 @@ const Dashboard = ({
           setEditMode(false)
         }}
         alertHandler={setAlert}
+      />
+      <FacetFilterDrawer
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        mediaType="video"
+        value={filterSpec}
+        onChange={setFilterSpec}
+        facets={searchFacets}
+        total={filterOn ? searchTotal : null}
+        loading={searchLoading}
       />
     </>
   )

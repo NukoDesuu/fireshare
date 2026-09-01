@@ -28,7 +28,13 @@ import BulkTagDialog from '../components/modal/BulkTagDialog'
 import BulkDateDialog from '../components/modal/BulkDateDialog'
 import BulkAttributeDialog from '../components/modal/BulkAttributeDialog'
 import TuneIcon from '@mui/icons-material/Tune'
-import { ImageService, TagService } from '../services'
+import FilterAltIcon from '@mui/icons-material/FilterAlt'
+import FacetFilterDrawer, {
+  buildEmptyFilter,
+  isFilterActive,
+  filterCount,
+} from '../components/modal/FacetFilterDrawer'
+import { ImageService, TagService, AttributeService } from '../services'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
@@ -66,8 +72,46 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   const [tagDialogOpen, setTagDialogOpen] = React.useState(false)
   const [dateDialogOpen, setDateDialogOpen] = React.useState(false)
   const [attrDialogOpen, setAttrDialogOpen] = React.useState(false)
+  // Faceted filter drawer
+  const [filterOpen, setFilterOpen] = React.useState(false)
+  const [filterSpec, setFilterSpec] = React.useState(buildEmptyFilter())
+  const [searchResultIds, setSearchResultIds] = React.useState(null)
+  const [searchFacets, setSearchFacets] = React.useState(null)
+  const [searchTotal, setSearchTotal] = React.useState(null)
+  const [searchLoading, setSearchLoading] = React.useState(false)
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
+  const filterOn = isFilterActive(filterSpec)
+
+  React.useEffect(() => {
+    if (!filterOn) {
+      setSearchResultIds(null)
+      setSearchFacets(null)
+      setSearchTotal(null)
+      return
+    }
+    let cancelled = false
+    setSearchLoading(true)
+    const t = setTimeout(() => {
+      AttributeService.search({ media_type: 'image', ...filterSpec, limit: 5000 })
+        .then((r) => {
+          if (cancelled) return
+          setSearchResultIds(new Set((r.data.items || []).map((i) => i.image_id)))
+          setSearchFacets(r.data.facets || null)
+          setSearchTotal(r.data.total ?? null)
+        })
+        .catch(() => {
+          if (!cancelled) setSearchResultIds(new Set())
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false)
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      clearTimeout(t)
+    }
+  }, [filterSpec, filterOn])
 
   React.useEffect(() => {
     setToolbarTarget(document.getElementById('navbar-toolbar-extra'))
@@ -175,17 +219,21 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   }, [folder.value])
 
   const displayImages = React.useMemo(() => {
-    if (folder.value === 'All Images') {
-      return filteredImages
+    let base = filteredImages || []
+    if (searchResultIds) {
+      base = base.filter((img) => searchResultIds.has(img.image_id))
     }
-    return filteredImages?.filter(
+    if (folder.value === 'All Images') {
+      return base
+    }
+    return base.filter(
       (img) =>
         img.path
           .split('/')
           .slice(0, -1)
           .filter((f) => f !== '')[0] === folder.value,
     )
-  }, [filteredImages, folder])
+  }, [filteredImages, folder, searchResultIds])
 
   const sortedImages = React.useMemo(() => {
     if (!displayImages) return []
@@ -425,6 +473,20 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
             )}
             {authenticated && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
+                {!editMode && (
+                  <OutlinedIconButton
+                    icon={<FilterAltIcon sx={{ fontSize: 16 }} />}
+                    onClick={() => setFilterOpen(true)}
+                    sx={
+                      filterOn
+                        ? { color: '#2684FF', borderColor: '#2684FF88', bgcolor: '#2684FF14' }
+                        : undefined
+                    }
+                    title="Filter"
+                  >
+                    {!isMdDown ? `Filters${filterOn ? ` (${filterCount(filterSpec)})` : ''}` : filterOn ? filterCount(filterSpec) : null}
+                  </OutlinedIconButton>
+                )}
                 {editMode && (
                   <Box sx={{ display: 'flex', gap: { xs: 0.5, sm: 1 }, flexShrink: 1, minWidth: 0 }}>
                     <OutlinedIconButton
@@ -587,6 +649,16 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
           setEditMode(false)
         }}
         alertHandler={setAlert}
+      />
+      <FacetFilterDrawer
+        open={filterOpen}
+        onClose={() => setFilterOpen(false)}
+        mediaType="image"
+        value={filterSpec}
+        onChange={setFilterSpec}
+        facets={searchFacets}
+        total={filterOn ? searchTotal : null}
+        loading={searchLoading}
       />
     </>
   )

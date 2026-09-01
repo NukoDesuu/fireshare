@@ -59,6 +59,11 @@ const service = {
   bulkSetAttributes(mediaType, ids, values) {
     return Api().post('/api/attributes/bulk', { media_type: mediaType, ids, values })
   },
+
+  // Faceted search — see POST /api/media/search
+  search(spec) {
+    return Api().post('/api/media/search', spec)
+  },
 }
 
 export default service

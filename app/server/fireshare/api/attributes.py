@@ -8,7 +8,9 @@ from .. import db
 from ..models import (
     AttributeField, GameAttribute, AttributeOption,
     MediaAttribute, MediaAttributeOption, GameMetadata,
-    Video, Image, VideoGameLink, ImageGameLink,
+    Video, VideoInfo, Image, ImageInfo,
+    VideoGameLink, ImageGameLink, VideoTagLink, ImageTagLink,
+    VideoView, GameCollectionLink,
     ATTR_TYPES,
 )
 from . import api
@@ -594,3 +596,273 @@ def bulk_set_attributes():
             updated.append(media_id)
     db.session.commit()
     return jsonify({"updated": len(updated), "skipped": skipped})
+
+
+# ── Faceted search ──────────────────────────────────────────────────────────
+#
+# POST /api/media/search
+# Body: {
+#   media_type: 'video' | 'image',
+#   game_keys:      [steamgriddb_id | slug, ...],   OR-match
+#   series_ids:     [int, ...],                     OR-match
+#   collection_ids: [int, ...],                     OR-match
+#   tag_ids:        [int, ...],                     AND-match (has every tag)
+#   attributes: {
+#     <field_key>: { option_ids: [int, ...] }   -- enum: item has >=1 of these
+#     <field_key>: { min: n, max: n }           -- number/rating range
+#   },                                            AND across fields
+#   duration: { min: sec, max: sec },             video only
+#   sort:  'newest'|'oldest'|'longest'|'shortest'|'name_asc'|'name_desc'|'most_views'|'least_views',
+#   limit: int (default 500, max 2000), offset: int
+# }
+#
+# Returns: { items: [<full media json>], total, facets: {...} }
+# `facets` carries counts computed over the result set *before* limit/offset,
+# so the UI can grey out zero-count options.
+
+_SEARCH_MAX_LIMIT = 2000
+
+
+def _resolve_game_ids(game_keys):
+    """Map a mix of steamgriddb ids / slugs to game_metadata.id."""
+    ids = set()
+    for k in game_keys:
+        k = str(k)
+        g = None
+        if k.isdigit():
+            g = GameMetadata.query.filter_by(steamgriddb_id=int(k)).first()
+        if not g:
+            g = GameMetadata.query.filter_by(slug=k).first()
+        if g:
+            ids.add(g.id)
+    return ids
+
+
+def _media_ids_for_games(media_type, game_ids):
+    link = _LINK_MODEL[media_type]
+    col = _MEDIA_ID_COL[media_type]
+    rows = link.query.filter(link.game_id.in_(game_ids)).with_entities(getattr(link, col)).all()
+    return {r[0] for r in rows}
+
+
+@api.route('/api/media/search', methods=["POST"])
+@login_required
+def media_search():
+    data = request.json or {}
+    media_type = data.get('media_type', 'video')
+    if media_type not in _MEDIA_MODEL:
+        return Response(status=400, response='media_type must be "video" or "image".')
+
+    id_col = _MEDIA_ID_COL[media_type]
+    link_model = _LINK_MODEL[media_type]
+    tag_link_model = VideoTagLink if media_type == 'video' else ImageTagLink
+
+    try:
+        limit = min(int(data.get('limit', 500)), _SEARCH_MAX_LIMIT)
+    except (TypeError, ValueError):
+        limit = 500
+    try:
+        offset = max(int(data.get('offset', 0)), 0)
+    except (TypeError, ValueError):
+        offset = 0
+
+    # ---- build the candidate id set (intersection of every active filter) ----
+    candidate = None  # None => "everything so far"
+
+    def _restrict(new_ids):
+        nonlocal candidate
+        candidate = set(new_ids) if candidate is None else (candidate & set(new_ids))
+
+    # game / series / collection all collapse to a set of game_ids, OR-merged
+    game_ids = set()
+    game_keys = data.get('game_keys') or []
+    if game_keys:
+        game_ids |= _resolve_game_ids(game_keys)
+    series_ids = data.get('series_ids') or []
+    if series_ids:
+        rows = GameMetadata.query.filter(GameMetadata.series_id.in_(series_ids)).with_entities(GameMetadata.id).all()
+        game_ids |= {r[0] for r in rows}
+    collection_ids = data.get('collection_ids') or []
+    if collection_ids:
+        rows = GameCollectionLink.query.filter(
+            GameCollectionLink.collection_id.in_(collection_ids)
+        ).with_entities(GameCollectionLink.game_id).all()
+        game_ids |= {r[0] for r in rows}
+    if game_keys or series_ids or collection_ids:
+        _restrict(_media_ids_for_games(media_type, game_ids) if game_ids else set())
+
+    # tags — AND (item must carry every requested tag)
+    tag_ids = data.get('tag_ids') or []
+    for tid in tag_ids:
+        rows = tag_link_model.query.filter_by(tag_id=tid).with_entities(
+            getattr(tag_link_model, id_col)
+        ).all()
+        _restrict({r[0] for r in rows})
+
+    # attributes — AND across fields
+    attrs = data.get('attributes') or {}
+    fields_by_key = {f.key: f for f in AttributeField.query.all()}
+    for fkey, spec in attrs.items():
+        field = fields_by_key.get(fkey)
+        if not field or not spec:
+            continue
+        if field.type == 'enum':
+            opt_ids = spec.get('option_ids') or []
+            if not opt_ids:
+                continue
+            rows = MediaAttributeOption.query.filter(
+                MediaAttributeOption.media_type == media_type,
+                MediaAttributeOption.field_key == fkey,
+                MediaAttributeOption.option_id.in_(opt_ids),
+            ).with_entities(MediaAttributeOption.media_id).all()
+            _restrict({r[0] for r in rows})
+        else:
+            q = MediaAttribute.query.filter(
+                MediaAttribute.media_type == media_type,
+                MediaAttribute.field_key == fkey,
+            )
+            mn, mx = spec.get('min'), spec.get('max')
+            if mn is not None:
+                q = q.filter(MediaAttribute.value_number >= mn)
+            if mx is not None:
+                q = q.filter(MediaAttribute.value_number <= mx)
+            if mn is None and mx is None:
+                # "has any value" filter
+                q = q.filter(
+                    (MediaAttribute.value_number.isnot(None)) | (MediaAttribute.value_text.isnot(None))
+                )
+            rows = q.with_entities(MediaAttribute.media_id).all()
+            _restrict({r[0] for r in rows})
+
+    # duration (video only)
+    dur = data.get('duration') or {}
+    if media_type == 'video' and (dur.get('min') is not None or dur.get('max') is not None):
+        q = db.session.query(VideoInfo.video_id).select_from(VideoInfo)
+        if dur.get('min') is not None:
+            q = q.filter(VideoInfo.duration >= dur['min'])
+        if dur.get('max') is not None:
+            q = q.filter(VideoInfo.duration <= dur['max'])
+        _restrict({r[0] for r in q.all()})
+
+    # ---- materialise rows ----
+    model = _MEDIA_MODEL[media_type]
+    base = model.query
+    if media_type == 'video':
+        base = base.join(VideoInfo)
+    else:
+        base = base.outerjoin(ImageInfo)
+    if candidate is not None:
+        if not candidate:
+            return jsonify({"items": [], "total": 0, "facets": {}})
+        base = base.filter(getattr(model, id_col).in_(candidate))
+
+    rows = base.all()
+    total = len(rows)
+
+    # ---- sort ----
+    sort = data.get('sort') or 'newest'
+
+    def _date(r):
+        d = getattr(r, 'recorded_at', None) or r.created_at
+        return d or datetime.min
+
+    if sort == 'oldest':
+        rows.sort(key=_date)
+    elif sort == 'longest' and media_type == 'video':
+        rows.sort(key=lambda r: (r.info.duration or 0) if r.info else 0, reverse=True)
+    elif sort == 'shortest' and media_type == 'video':
+        rows.sort(key=lambda r: (r.info.duration or 0) if r.info else 0)
+    elif sort in ('name_asc', 'name_desc'):
+        rows.sort(key=lambda r: ((r.info.title if r.info else '') or '').lower(),
+                  reverse=(sort == 'name_desc'))
+    elif sort in ('most_views', 'least_views') and media_type == 'video':
+        vc = {r.video_id: VideoView.count(r.video_id) for r in rows}
+        rows.sort(key=lambda r: vc[r.video_id], reverse=(sort == 'most_views'))
+    else:  # newest
+        rows.sort(key=_date, reverse=True)
+
+    page = rows[offset:offset + limit]
+    items = []
+    for r in page:
+        j = r.json()
+        if media_type == 'video':
+            j['view_count'] = VideoView.count(r.video_id)
+            j['tags'] = [l.tag.json() for l in VideoTagLink.query.filter_by(video_id=r.video_id).all() if l.tag]
+        else:
+            j['tags'] = [l.tag.json() for l in ImageTagLink.query.filter_by(image_id=r.image_id).all() if l.tag]
+        items.append(j)
+
+    # ---- facets (over the full result set, pre-pagination) ----
+    result_ids = {getattr(r, id_col) for r in rows}
+    facets = _compute_facets(media_type, result_ids, fields_by_key)
+
+    return jsonify({"items": items, "total": total, "facets": facets})
+
+
+def _compute_facets(media_type, result_ids, fields_by_key):
+    """Counts within the current result set, so the UI can show 'Map: Dust2 (12)'
+    and grey out options that would yield nothing."""
+    if not result_ids:
+        return {}
+    link_model = _LINK_MODEL[media_type]
+    id_col = _MEDIA_ID_COL[media_type]
+
+    facets = {"games": [], "attributes": {}}
+
+    # games
+    game_counts = {}
+    links = link_model.query.filter(getattr(link_model, id_col).in_(result_ids)).all()
+    for l in links:
+        game_counts[l.game_id] = game_counts.get(l.game_id, 0) + 1
+    if game_counts:
+        games = GameMetadata.query.filter(GameMetadata.id.in_(game_counts.keys())).all()
+        facets["games"] = sorted(
+            [{"key": g.route_key, "name": g.name, "count": game_counts[g.id]} for g in games],
+            key=lambda d: -d["count"],
+        )
+
+    # enum attributes
+    opt_rows = MediaAttributeOption.query.filter(
+        MediaAttributeOption.media_type == media_type,
+        MediaAttributeOption.media_id.in_(result_ids),
+    ).all()
+    by_field = {}
+    for row in opt_rows:
+        by_field.setdefault(row.field_key, {}).setdefault(row.option_id, 0)
+        by_field[row.field_key][row.option_id] += 1
+    for fkey, counts in by_field.items():
+        field = fields_by_key.get(fkey)
+        if not field:
+            continue
+        opts = AttributeOption.query.filter(AttributeOption.id.in_(counts.keys())).all()
+        facets["attributes"][fkey] = {
+            "label": field.label,
+            "type": "enum",
+            "options": sorted(
+                [{"option_id": o.id, "value": o.value, "count": counts[o.id]} for o in opts],
+                key=lambda d: -d["count"],
+            ),
+        }
+
+    # number / rating attributes → min/max range present in the result set
+    num_rows = MediaAttribute.query.filter(
+        MediaAttribute.media_type == media_type,
+        MediaAttribute.media_id.in_(result_ids),
+        MediaAttribute.value_number.isnot(None),
+    ).all()
+    num_by_field = {}
+    for row in num_rows:
+        num_by_field.setdefault(row.field_key, []).append(row.value_number)
+    for fkey, vals in num_by_field.items():
+        field = fields_by_key.get(fkey)
+        if not field:
+            continue
+        facets["attributes"][fkey] = {
+            "label": field.label,
+            "type": field.type,
+            "min": min(vals),
+            "max": max(vals),
+            "count": len(vals),
+        }
+
+    return facets
