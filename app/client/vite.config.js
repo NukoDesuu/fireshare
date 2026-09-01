@@ -25,6 +25,15 @@ export default defineConfig({
       // nuko-build: use 127.0.0.1, not `localhost`. On Windows `localhost`
       // resolves to both ::1 and 127.0.0.1; the backend binds IPv4 only, so
       // the ::1 attempt fails and (with many virtual adapters) throws ENOBUFS.
+      //
+      // /api/admin/stream is Server-Sent Events (long-lived) — needs its own
+      // rule with timeout:0 so the proxy doesn't drop it after the default 2 min.
+      '/api/admin/stream': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 0,
+      },
       '/api': 'http://127.0.0.1:3001',
       '^/w/': 'http://127.0.0.1:3001',
       '^/i/': 'http://127.0.0.1:3001',
