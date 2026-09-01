@@ -458,6 +458,9 @@ def delete_video(id):
         VideoTagLink.query.filter_by(video_id=id).delete()
         VideoView.query.filter_by(video_id=id).delete()
         Video.query.filter_by(video_id=id).delete()
+        from ..models import MediaAttribute, MediaAttributeOption
+        MediaAttributeOption.query.filter_by(media_type='video', media_id=id).delete()
+        MediaAttribute.query.filter_by(media_type='video', media_id=id).delete()
         db.session.commit()
 
         MediaFolder.cleanup_if_orphaned(folder_id, Video)

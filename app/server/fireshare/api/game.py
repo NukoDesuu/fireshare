@@ -441,6 +441,7 @@ def link_video_to_game(video_id):
         return Response(status=404, response='Game not found.')
 
     existing_link = VideoGameLink.query.filter_by(video_id=video_id).first()
+    game_changed = not existing_link or existing_link.game_id != data['game_id']
     if existing_link:
         existing_link.game_id = data['game_id']
         existing_link.created_at = datetime.utcnow()
@@ -452,9 +453,17 @@ def link_video_to_game(video_id):
         )
         db.session.add(link)
 
+    cleared = []
+    if game_changed:
+        from .attributes import cascade_clear_for_game_change
+        cleared = cascade_clear_for_game_change('video', video_id)
+
     db.session.commit()
 
-    return jsonify({"video_id": video_id, "game_id": data['game_id']}), 201
+    resp = {"video_id": video_id, "game_id": data['game_id']}
+    if cleared:
+        resp["cleared_attributes"] = cleared
+    return jsonify(resp), 201
 
 
 @api.route('/api/videos/<video_id>/game', methods=["GET"])
@@ -476,6 +485,8 @@ def unlink_video_from_game(video_id):
         return Response(status=404, response='Video is not linked to any game.')
 
     db.session.delete(link)
+    from .attributes import cascade_clear_for_game_change
+    cascade_clear_for_game_change('video', video_id)
     db.session.commit()
 
     return Response(status=204)

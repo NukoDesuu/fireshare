@@ -22,13 +22,14 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch'
 import { CopyToClipboard } from 'react-copy-to-clipboard'
-import { ImageService, TagService } from '../../services'
+import { ImageService, TagService, AttributeService } from '../../services'
 import { getPublicImageUrl, getImageUrl } from '../../common/utils'
 import { labelSx, inputSx, dialogPaperSx } from '../../common/modalStyles'
 import GameSearch from '../game/GameSearch'
 import CustomGameDialog from '../game/CustomGameDialog'
 import TagChip from '../ui/TagChip'
 import DateField from './DateField'
+import AttributesEditor from './AttributesEditor'
 
 const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onNext, onPrev }) => {
   const theme = useTheme()
@@ -39,6 +40,7 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
   const [localTags, setLocalTags] = React.useState([])
   const [allTags, setAllTags] = React.useState([])
   const [tagInput, setTagInput] = React.useState('')
+  const [attrValues, setAttrValues] = React.useState({})
   const [imgLoaded, setImgLoaded] = React.useState(false)
   const [showSwipeHint, setShowSwipeHint] = React.useState(false)
   const [panningDisabled, setPanningDisabled] = React.useState(true)
@@ -63,6 +65,7 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
       setSelectedGame(null)
       setLocalTags([])
       setTagInput('')
+      setAttrValues({})
       setImgLoaded(false)
       setShowSwipeHint(false)
       setPanningDisabled(true)
@@ -99,6 +102,9 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
       .catch(() => setSelectedGame(null))
     setLocalTags(image.tags || [])
     setTagInput('')
+    AttributeService.getMediaAttributes('image', image.image_id)
+      .then((res) => setAttrValues(res.data || {}))
+      .catch(() => setAttrValues({}))
     if (authenticated) {
       TagService.getTags()
         .then((res) => setAllTags(res.data || []))
@@ -222,6 +228,8 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
     try {
       await ImageService.linkGame(imageId, game.id)
       setSelectedGame(game)
+      const res = await AttributeService.getMediaAttributes('image', imageId).catch(() => null)
+      if (res) setAttrValues(res.data || {})
       alertHandler?.({
         open: true,
         type: warning ? 'warning' : 'success',
@@ -241,9 +249,24 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
     try {
       await ImageService.unlinkGame(imageId)
       setSelectedGame(null)
+      // unlinking cascade-clears game-scoped attribute values server-side
+      const res = await AttributeService.getMediaAttributes('image', imageId).catch(() => null)
+      if (res) setAttrValues(res.data || {})
       alertHandler?.({ open: true, type: 'info', message: 'Game link removed' })
     } catch (err) {
       alertHandler?.({ open: true, type: 'error', message: 'Failed to unlink game' })
+    }
+  }
+
+  const handleAttrChange = async (fieldKey, value) => {
+    const prev = attrValues
+    setAttrValues((v) => ({ ...v, [fieldKey]: value }))
+    try {
+      const res = await AttributeService.setMediaAttributes('image', imageId, { [fieldKey]: value })
+      setAttrValues(res.data || {})
+    } catch (err) {
+      setAttrValues(prev)
+      alertHandler?.({ open: true, type: 'error', message: err.response?.data || 'Failed to save attribute' })
     }
   }
 
@@ -661,6 +684,15 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
                   </Box>
                 )}
               </Box>
+            )}
+
+            {/* Attributes */}
+            {authenticated && (
+              <AttributesEditor
+                gameKey={selectedGame?.key}
+                values={attrValues}
+                onChange={handleAttrChange}
+              />
             )}
 
             {/* Tags */}

@@ -26,6 +26,8 @@ import ImageCards from '../components/cards/ImageCards'
 import EditImageModal from '../components/modal/EditImageModal'
 import BulkTagDialog from '../components/modal/BulkTagDialog'
 import BulkDateDialog from '../components/modal/BulkDateDialog'
+import BulkAttributeDialog from '../components/modal/BulkAttributeDialog'
+import TuneIcon from '@mui/icons-material/Tune'
 import { ImageService, TagService } from '../services'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -63,6 +65,7 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
   const [tagDialogOpen, setTagDialogOpen] = React.useState(false)
   const [dateDialogOpen, setDateDialogOpen] = React.useState(false)
+  const [attrDialogOpen, setAttrDialogOpen] = React.useState(false)
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
 
@@ -298,6 +301,12 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
     }
   }
 
+  const selectedCommonGameKey = React.useMemo(() => {
+    const selected = finalImages.filter((img) => selectedImages.has(img.image_id))
+    const keys = new Set(selected.map((img) => img.game?.key).filter(Boolean))
+    return keys.size === 1 ? [...keys][0] : null
+  }, [finalImages, selectedImages])
+
   const handleDeleteConfirm = async () => {
     try {
       await Promise.all(Array.from(selectedImages).map((id) => ImageService.delete(id)))
@@ -446,6 +455,14 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
                       {!isMdDown ? 'Date' : null}
                     </OutlinedIconButton>
                     <OutlinedIconButton
+                      icon={<TuneIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => setAttrDialogOpen(true)}
+                      disabled={selectedImages.size === 0}
+                      title="Set attributes on selected"
+                    >
+                      {!isMdDown ? 'Attrs' : null}
+                    </OutlinedIconButton>
+                    <OutlinedIconButton
                       icon={<DeleteIcon sx={{ fontSize: 16 }} />}
                       onClick={handleDeleteClick}
                       disabled={selectedImages.size === 0}
@@ -556,6 +573,20 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
         noun="image"
         onClose={() => setDateDialogOpen(false)}
         onApply={handleBulkDateApply}
+      />
+      <BulkAttributeDialog
+        open={attrDialogOpen}
+        mediaType="image"
+        ids={Array.from(selectedImages)}
+        count={selectedImages.size}
+        gameKey={selectedCommonGameKey}
+        onClose={() => setAttrDialogOpen(false)}
+        onApplied={() => {
+          fetchImages()
+          setSelectedImages(new Set())
+          setEditMode(false)
+        }}
+        alertHandler={setAlert}
       />
     </>
   )

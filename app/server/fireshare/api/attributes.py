@@ -8,9 +8,114 @@ from .. import db
 from ..models import (
     AttributeField, GameAttribute, AttributeOption,
     MediaAttribute, MediaAttributeOption, GameMetadata,
+    Video, Image, VideoGameLink, ImageGameLink,
     ATTR_TYPES,
 )
 from . import api
+
+
+# ── Media <-> game lookup (the built-in "game" parent) ──────────────────────
+
+_LINK_MODEL = {'video': VideoGameLink, 'image': ImageGameLink}
+_MEDIA_MODEL = {'video': Video, 'image': Image}
+_MEDIA_ID_COL = {'video': 'video_id', 'image': 'image_id'}
+
+
+def _media_or_404(media_type, media_id):
+    model = _MEDIA_MODEL.get(media_type)
+    if not model:
+        return None
+    col = _MEDIA_ID_COL[media_type]
+    return model.query.filter_by(**{col: media_id}).first()
+
+
+def _media_game_id(media_type, media_id):
+    link_model = _LINK_MODEL.get(media_type)
+    if not link_model:
+        return None
+    col = _MEDIA_ID_COL[media_type]
+    link = link_model.query.filter_by(**{col: media_id}).first()
+    return link.game_id if link else None
+
+
+# ── Hierarchy ────────────────────────────────────────────────────────────────
+
+def _resolve_ancestor_chain(field):
+    """[field, parent_field, grandparent_field, ...] stopping at 'game' or None."""
+    chain = [field]
+    seen = {field.key}
+    cur = field
+    while cur.parent_key and cur.parent_key != 'game':
+        parent = AttributeField.query.filter_by(key=cur.parent_key).first()
+        if not parent or parent.key in seen:
+            break
+        chain.append(parent)
+        seen.add(parent.key)
+        cur = parent
+    return chain
+
+
+def _hierarchy_error(media_type, media_id, field):
+    """None if `field` is settable on this media item right now, else an error string."""
+    chain = _resolve_ancestor_chain(field)
+    top_parent_key = chain[-1].parent_key  # 'game' or None
+    if top_parent_key != 'game':
+        return None  # no game dependency anywhere in the chain
+
+    if _media_game_id(media_type, media_id) is None:
+        return f'"{field.label}" requires a Game to be set on this {media_type} first.'
+
+    # every ancestor field (excluding the virtual 'game' node) must already
+    # have a value on this media item
+    for ancestor in chain[1:]:
+        if ancestor.type == 'enum':
+            has_value = MediaAttributeOption.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=ancestor.key
+            ).first() is not None
+        else:
+            has_value = MediaAttribute.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=ancestor.key
+            ).first() is not None
+        if not has_value:
+            return f'"{field.label}" requires "{ancestor.label}" to be set first.'
+    return None
+
+
+def cascade_clear_for_game_change(media_type, media_id):
+    """Call after a media item's game link changes (set/cleared/switched).
+    Clears every attribute value whose field depends (directly or
+    transitively) on 'game', since the old values may not belong to the new
+    game. Returns the list of field labels that were cleared."""
+    cleared = []
+    fields = AttributeField.query.all()
+    by_key = {f.key: f for f in fields}
+
+    def depends_on_game(f):
+        seen = set()
+        cur = f
+        while cur.parent_key and cur.parent_key != 'game':
+            if cur.key in seen:
+                return False
+            seen.add(cur.key)
+            cur = by_key.get(cur.parent_key)
+            if not cur:
+                return False
+        return cur.parent_key == 'game'
+
+    for f in fields:
+        if not depends_on_game(f):
+            continue
+        if f.type == 'enum':
+            n = MediaAttributeOption.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=f.key
+            ).delete(synchronize_session=False)
+        else:
+            n = MediaAttribute.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=f.key
+            ).delete(synchronize_session=False)
+        if n:
+            cleared.append(f.label)
+    return cleared
 
 
 _KEY_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -331,3 +436,161 @@ def attributes_overview():
         )
         out.append(j)
     return jsonify(out)
+
+
+# ── Values on one media item ─────────────────────────────────────────────────
+
+def _serialize_media_values(media_type, media_id):
+    result = {}
+    for m in MediaAttribute.query.filter_by(media_type=media_type, media_id=media_id).all():
+        result[m.field_key] = m.value_text if m.value_text is not None else m.value_number
+    by_field = {}
+    for link in MediaAttributeOption.query.filter_by(media_type=media_type, media_id=media_id).all():
+        by_field.setdefault(link.field_key, []).append(link.option)
+    for field_key, opts in by_field.items():
+        result[field_key] = [o.json() for o in opts if o]
+    return result
+
+
+@api.route('/api/media/<media_type>/<media_id>/attributes', methods=["GET"])
+def get_media_attributes(media_type, media_id):
+    if media_type not in _MEDIA_MODEL:
+        return Response(status=404)
+    if not _media_or_404(media_type, media_id):
+        return Response(status=404)
+    return jsonify(_serialize_media_values(media_type, media_id))
+
+
+def _set_one_value(media_type, media_id, field, value):
+    """Write (or clear, if value is None/[]) one field's value(s). Raises via
+    returning an error string on hierarchy/type violations, else None."""
+    if value is None or value == [] or value == '':
+        if field.type == 'enum':
+            MediaAttributeOption.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=field.key
+            ).delete(synchronize_session=False)
+        else:
+            MediaAttribute.query.filter_by(
+                media_type=media_type, media_id=media_id, field_key=field.key
+            ).delete(synchronize_session=False)
+        return None
+
+    err = _hierarchy_error(media_type, media_id, field)
+    if err:
+        return err
+
+    if field.type == 'enum':
+        option_ids = value if isinstance(value, list) else [value]
+        if not field.multi and len(option_ids) > 1:
+            return f'"{field.label}" only allows one value.'
+        valid_ids = set()
+        for oid in option_ids:
+            opt = db.session.get(AttributeOption, int(oid))
+            if not opt or opt.field_key != field.key:
+                return f'Invalid option for "{field.label}".'
+            if field.parent_key == 'game':
+                game_id = _media_game_id(media_type, media_id)
+                if opt.game_id != game_id:
+                    return f'That "{field.label}" option does not belong to this {media_type}\'s game.'
+            valid_ids.add(opt.id)
+        MediaAttributeOption.query.filter_by(
+            media_type=media_type, media_id=media_id, field_key=field.key
+        ).delete(synchronize_session=False)
+        for oid in valid_ids:
+            db.session.add(MediaAttributeOption(
+                media_type=media_type, media_id=media_id, field_key=field.key, option_id=oid
+            ))
+        return None
+
+    # text / number / rating
+    row = MediaAttribute.query.filter_by(
+        media_type=media_type, media_id=media_id, field_key=field.key
+    ).first()
+    if not row:
+        row = MediaAttribute(media_type=media_type, media_id=media_id, field_key=field.key,
+                              created_at=datetime.utcnow())
+        db.session.add(row)
+    if field.type == 'text':
+        row.value_text = str(value)[:256]
+        row.value_number = None
+    else:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return f'"{field.label}" must be a number.'
+        if field.type == 'rating':
+            max_r = field.rating_max or 5
+            if num < 0 or num > max_r:
+                return f'"{field.label}" must be between 0 and {max_r}.'
+        row.value_number = num
+        row.value_text = None
+    row.updated_at = datetime.utcnow()
+    return None
+
+
+@api.route('/api/media/<media_type>/<media_id>/attributes', methods=["PUT"])
+@login_required
+def set_media_attributes(media_type, media_id):
+    """Body: { values: { field_key: value|[option_ids]|null, ... } }"""
+    if media_type not in _MEDIA_MODEL:
+        return Response(status=404)
+    if not _media_or_404(media_type, media_id):
+        return Response(status=404)
+    data = request.json or {}
+    values = data.get('values')
+    if not isinstance(values, dict):
+        return Response(status=400, response='values (object) is required.')
+
+    fields = {f.key: f for f in AttributeField.query.filter(AttributeField.key.in_(values.keys())).all()}
+    for field_key in values:
+        if field_key not in fields:
+            return Response(status=400, response=f'Unknown field "{field_key}".')
+
+    # Apply parent-first so a field being set in the same request as its
+    # ancestor doesn't trip the hierarchy check.
+    order = sorted(values.keys(), key=lambda k: len(_resolve_ancestor_chain(fields[k])))
+    for field_key in order:
+        err = _set_one_value(media_type, media_id, fields[field_key], values[field_key])
+        if err:
+            db.session.rollback()
+            return Response(status=400, response=err)
+
+    db.session.commit()
+    return jsonify(_serialize_media_values(media_type, media_id))
+
+
+@api.route('/api/attributes/bulk', methods=["POST"])
+@login_required
+def bulk_set_attributes():
+    """Body: { media_type: 'video'|'image', ids: [...], values: {field_key: value, ...} }
+    Applies the same values to every id. Per-item hierarchy is still checked —
+    an id missing a required ancestor is skipped and reported."""
+    data = request.json or {}
+    media_type = data.get('media_type')
+    ids = data.get('ids') or []
+    values = data.get('values')
+    if media_type not in _MEDIA_MODEL or not ids or not isinstance(values, dict):
+        return Response(status=400, response='media_type, ids, and values are required.')
+
+    fields = {f.key: f for f in AttributeField.query.filter(AttributeField.key.in_(values.keys())).all()}
+    for field_key in values:
+        if field_key not in fields:
+            return Response(status=400, response=f'Unknown field "{field_key}".')
+    order = sorted(values.keys(), key=lambda k: len(_resolve_ancestor_chain(fields[k])))
+
+    updated, skipped = [], []
+    for media_id in ids:
+        if not _media_or_404(media_type, media_id):
+            skipped.append({"id": media_id, "error": "not found"})
+            continue
+        item_ok = True
+        for field_key in order:
+            err = _set_one_value(media_type, media_id, fields[field_key], values[field_key])
+            if err:
+                item_ok = False
+                skipped.append({"id": media_id, "error": err})
+                break
+        if item_ok:
+            updated.append(media_id)
+    db.session.commit()
+    return jsonify({"updated": len(updated), "skipped": skipped})

@@ -347,6 +347,9 @@ def purge_image(img, commit=True):
     ImageView.query.filter_by(image_id=image_id).delete()
     ImageInfo.query.filter_by(image_id=image_id).delete()
     Image.query.filter_by(image_id=image_id).delete()
+    from ..models import MediaAttribute, MediaAttributeOption
+    MediaAttributeOption.query.filter_by(media_type='image', media_id=image_id).delete()
+    MediaAttribute.query.filter_by(media_type='image', media_id=image_id).delete()
     if commit:
         db.session.commit()
     return folder_id
@@ -475,10 +478,14 @@ def link_image_game(image_id):
     if not game:
         return Response(status=404)
     existing = ImageGameLink.query.filter_by(image_id=image_id).first()
+    game_changed = not existing or existing.game_id != game_id
     if existing:
         existing.game_id = game_id
     else:
         db.session.add(ImageGameLink(image_id=image_id, game_id=game_id, created_at=datetime.utcnow()))
+    if game_changed:
+        from .attributes import cascade_clear_for_game_change
+        cascade_clear_for_game_change('image', image_id)
     db.session.commit()
     return Response(status=200)
 
@@ -501,6 +508,8 @@ def get_image_game(image_id):
 @login_required
 def unlink_image_game(image_id):
     ImageGameLink.query.filter_by(image_id=image_id).delete()
+    from .attributes import cascade_clear_for_game_change
+    cascade_clear_for_game_change('image', image_id)
     db.session.commit()
     return Response(status=200)
 

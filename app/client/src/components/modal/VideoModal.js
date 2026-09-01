@@ -41,7 +41,8 @@ import {
   getSetting,
   getPosterUrl as getVideoPosterUrl,
 } from '../../common/utils'
-import { ConfigService, VideoService, GameService, TagService } from '../../services'
+import { ConfigService, VideoService, GameService, TagService, AttributeService } from '../../services'
+import AttributesEditor from './AttributesEditor'
 import SnackbarAlert from '../alert/SnackbarAlert'
 import VideoJSPlayer from '../player/VideoJSPlayer'
 import GameSearch from '../game/GameSearch'
@@ -228,6 +229,7 @@ const VideoModal = ({
   const [alert, setAlert] = React.useState({ open: false, type: 'info', message: '' })
   const [autoplay, setAutoplay] = useState(false)
   const [selectedGame, setSelectedGame] = React.useState(null)
+  const [attrValues, setAttrValues] = React.useState({})
   const [editMode, setEditMode] = React.useState(false)
   const [hasPassword, setHasPassword] = React.useState(false)
   const [passwordInput, setPasswordInput] = React.useState('')
@@ -392,6 +394,12 @@ const VideoModal = ({
             setAllTags([])
           }
         }
+        try {
+          const attrsRes = await AttributeService.getMediaAttributes('video', videoId)
+          if (!cancelled) setAttrValues(attrsRes.data || {})
+        } catch (err) {
+          if (!cancelled) setAttrValues({})
+        }
       } catch (err) {
         if (!cancelled) setAlert({ type: 'error', message: 'Unable to load video details', open: true })
       }
@@ -400,6 +408,7 @@ const VideoModal = ({
       setTitle('')
       setDescription('')
       setSelectedGame(null)
+      setAttrValues({})
       setSelectedDate(null)
       setSelectedTime('')
       setEditMode(false)
@@ -459,6 +468,8 @@ const VideoModal = ({
     try {
       await GameService.linkVideoToGame(vid.video_id, game.id)
       setSelectedGame(game)
+      const res = await AttributeService.getMediaAttributes('video', vid.video_id).catch(() => null)
+      if (res) setAttrValues(res.data || {})
       if (warning) {
         setAlert({ type: 'warning', message: `Linked to ${game.name}. ${warning}`, open: true })
       } else {
@@ -478,9 +489,23 @@ const VideoModal = ({
     try {
       await GameService.unlinkVideoFromGame(vid.video_id)
       setSelectedGame(null)
+      const res = await AttributeService.getMediaAttributes('video', vid.video_id).catch(() => null)
+      if (res) setAttrValues(res.data || {})
       setAlert({ type: 'info', message: 'Game link removed', open: true })
     } catch (err) {
       setAlert({ type: 'error', message: 'Failed to unlink game', open: true })
+    }
+  }
+
+  const handleAttrChange = async (fieldKey, value) => {
+    const prev = attrValues
+    setAttrValues((v) => ({ ...v, [fieldKey]: value }))
+    try {
+      const res = await AttributeService.setMediaAttributes('video', vid.video_id, { [fieldKey]: value })
+      setAttrValues(res.data || {})
+    } catch (err) {
+      setAttrValues(prev)
+      setAlert({ type: 'error', message: err.response?.data || 'Failed to save attribute', open: true })
     }
   }
 
@@ -1162,6 +1187,17 @@ const VideoModal = ({
                             />
                           </Box>
                         )}
+                      </Box>
+                    )}
+
+                    {/* Attributes (edit mode only) */}
+                    {editMode && authenticated && (
+                      <Box sx={{ mt: 2 }}>
+                        <AttributesEditor
+                          gameKey={selectedGame?.key}
+                          values={attrValues}
+                          onChange={handleAttrChange}
+                        />
                       </Box>
                     )}
 

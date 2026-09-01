@@ -23,6 +23,7 @@ import CheckIcon from '@mui/icons-material/Check'
 import LinkIcon from '@mui/icons-material/Link'
 import LocalOfferIcon from '@mui/icons-material/LocalOffer'
 import EventIcon from '@mui/icons-material/Event'
+import TuneIcon from '@mui/icons-material/Tune'
 import VideoCards from '../components/cards/VideoCards'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import TimelineScrubber from '../components/ui/TimelineScrubber'
@@ -30,6 +31,7 @@ import useMediaGroups from '../common/useMediaGroups'
 import useTimelineLayout from '../components/ui/useTimelineLayout'
 import useTimelineAnchor from '../components/ui/useTimelineAnchor'
 import BulkDateDialog from '../components/modal/BulkDateDialog'
+import BulkAttributeDialog from '../components/modal/BulkAttributeDialog'
 import { VideoService, GameService, TagService } from '../services'
 import Select from 'react-select'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
@@ -79,6 +81,7 @@ const Dashboard = ({
   const [refreshKey, setRefreshKey] = React.useState(0)
   const [tagDialogOpen, setTagDialogOpen] = React.useState(false)
   const [dateDialogOpen, setDateDialogOpen] = React.useState(false)
+  const [attrDialogOpen, setAttrDialogOpen] = React.useState(false)
   const [allTags, setAllTags] = React.useState([])
   const [selectedTagsForBulk, setSelectedTagsForBulk] = React.useState([])
   const [tagInputValueBulk, setTagInputValueBulk] = React.useState('')
@@ -490,6 +493,12 @@ const Dashboard = ({
     setSelectedTagsForBulk([])
   }
 
+  const selectedCommonGameKey = React.useMemo(() => {
+    const selected = sortedVideos.filter((v) => selectedVideos.has(v.video_id))
+    const keys = new Set(selected.map((v) => v.game?.key).filter(Boolean))
+    return keys.size === 1 ? [...keys][0] : null
+  }, [sortedVideos, selectedVideos])
+
   const handleBulkDateApply = async (iso) => {
     const ids = Array.from(selectedVideos)
     try {
@@ -575,6 +584,14 @@ const Dashboard = ({
                       title="Set recorded date on selected"
                     >
                       {!isMdDown ? 'Date' : null}
+                    </OutlinedIconButton>
+                    <OutlinedIconButton
+                      icon={<TuneIcon sx={{ fontSize: 16 }} />}
+                      onClick={() => setAttrDialogOpen(true)}
+                      disabled={selectedVideos.size === 0}
+                      title="Set attributes on selected"
+                    >
+                      {!isMdDown ? 'Attrs' : null}
                     </OutlinedIconButton>
                     <OutlinedIconButton
                       icon={<DeleteIcon sx={{ fontSize: 16 }} />}
@@ -830,6 +847,21 @@ const Dashboard = ({
         noun="clip"
         onClose={() => setDateDialogOpen(false)}
         onApply={handleBulkDateApply}
+      />
+      <BulkAttributeDialog
+        open={attrDialogOpen}
+        mediaType="video"
+        ids={Array.from(selectedVideos)}
+        count={selectedVideos.size}
+        gameKey={selectedCommonGameKey}
+        onClose={() => setAttrDialogOpen(false)}
+        onApplied={() => {
+          fetchVideos()
+          setRefreshKey((k) => k + 1)
+          setSelectedVideos(new Set())
+          setEditMode(false)
+        }}
+        alertHandler={setAlert}
       />
     </>
   )
