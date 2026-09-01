@@ -16,6 +16,7 @@ import FolderView from './views/FolderView'
 import Tags from './views/Tags'
 import TagVideos from './views/TagVideos'
 import Attributes from './views/Attributes'
+import Browse from './views/Browse'
 import FileManager from './views/FileManager'
 import darkTheme from './common/darkTheme'
 import { ConfigService } from './services'
@@ -156,6 +157,21 @@ export default function App() {
                 <AuthWrapper>
                   <MainNavbar page="/attributes" collapsed={!drawerOpen} searchable searchPlaceholder="Search fields...">
                     <Attributes />
+                  </MainNavbar>
+                </AuthWrapper>
+              }
+            />
+            <Route
+              path="/browse"
+              element={
+                <AuthWrapper redirect={'/login'}>
+                  <MainNavbar
+                    page="/browse"
+                    collapsed={!drawerOpen}
+                    searchable
+                    searchPlaceholder="Search title, game, or #tag..."
+                  >
+                    <Browse />
                   </MainNavbar>
                 </AuthWrapper>
               }
