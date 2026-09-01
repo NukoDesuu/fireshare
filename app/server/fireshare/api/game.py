@@ -270,6 +270,7 @@ def create_game():
             release_date=data.get('release_date'),
             color=color,
             is_custom=True,
+            art_source='custom',
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -362,6 +363,11 @@ def update_game(game_key):
         game.color = color or None
     if 'release_date' in data:
         game.release_date = data['release_date'] or None
+    if 'art_source' in data:
+        src = data['art_source']
+        if src not in ('steamgriddb', 'custom', 'color'):
+            return Response(status=400, response="art_source must be 'steamgriddb', 'custom', or 'color'.")
+        game.art_source = src
     game.updated_at = datetime.utcnow()
     db.session.commit()
     return jsonify(game.json())
@@ -406,6 +412,9 @@ def upload_custom_game_asset(game_key):
             except OSError:
                 pass
         shutil.move(str(webp_tmp), str(dest_path))
+        # An uploaded asset means the game now uses a user-provided look.
+        if game.art_source != 'custom':
+            game.art_source = 'custom'
         game.updated_at = datetime.utcnow()
         db.session.commit()
     finally:

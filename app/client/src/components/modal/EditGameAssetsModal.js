@@ -3,6 +3,7 @@ import { Box, Button, CircularProgress, Modal, Stack, Typography, IconButton } f
 import CloseIcon from '@mui/icons-material/Close'
 import CheckIcon from '@mui/icons-material/Check'
 import { GameService } from '../../services'
+import CustomGameFields, { DEFAULT_GAME_COLOR } from '../game/CustomGameFields'
 
 // ─── Style constants ──────────────────────────────────────────────────────────
 
@@ -62,6 +63,10 @@ const ALL_TABS = [
 const BANNER_TABS = ALL_TABS.filter((t) => t.type !== 'hero') // Banner, Logo, Icon
 const CARD_TABS = ALL_TABS.filter((t) => t.type !== 'banner') // Thumbnail, Logo, Icon
 
+// A pseudo-tab: instead of picking SteamGridDB art, give the game a plain
+// colour-block look (name + colour + optional uploaded image).
+const CUSTOM_TAB = { type: '__custom__', label: 'Custom Look' }
+
 // ─── Tab bar item ─────────────────────────────────────────────────────────────
 
 const TabItem = ({ tab, isActive, onClick }) => (
@@ -90,17 +95,28 @@ const TabItem = ({ tab, isActive, onClick }) => (
 // ─── Main component ───────────────────────────────────────────────────────────
 
 const EditGameAssetsModal = ({ game, open, onClose, onSaved, bannerOnly = false }) => {
-  const TABS = bannerOnly ? BANNER_TABS : CARD_TABS
+  const TABS = React.useMemo(
+    () => [...(bannerOnly ? BANNER_TABS : CARD_TABS), CUSTOM_TAB],
+    [bannerOnly],
+  )
   const [activeTabIndex, setActiveTabIndex] = React.useState(0)
   const [options, setOptions] = React.useState(null)
   const [loadingOptions, setLoadingOptions] = React.useState(false)
   const [pendingSelections, setPendingSelections] = React.useState({})
   const [saving, setSaving] = React.useState(false)
 
+  // Custom-look tab state
+  const [customName, setCustomName] = React.useState('')
+  const [customColor, setCustomColor] = React.useState(DEFAULT_GAME_COLOR)
+  const [customFile, setCustomFile] = React.useState(null)
+
   React.useEffect(() => {
     if (open && game) {
       setActiveTabIndex(0)
       setPendingSelections({})
+      setCustomName(game.name || '')
+      setCustomColor(game.color || DEFAULT_GAME_COLOR)
+      setCustomFile(null)
       setOptions(null)
       setLoadingOptions(true)
       GameService.getGameAssetOptions(game.steamgriddb_id)
@@ -113,7 +129,34 @@ const EditGameAssetsModal = ({ game, open, onClose, onSaved, bannerOnly = false 
     }
   }, [open, game])
 
+  const activeTab = TABS[activeTabIndex]
+  const isCustomTab = activeTab?.type === '__custom__'
+
   const handleSave = async () => {
+    if (isCustomTab) {
+      setSaving(true)
+      try {
+        const key = game.key ?? game.steamgriddb_id
+        // No image => use the colour block (art_source 'color'). With an image,
+        // the upload endpoint flips art_source to 'custom' itself.
+        let saved = (
+          await GameService.updateGame(key, {
+            name: customName.trim() || game.name,
+            color: customColor,
+            ...(customFile ? {} : { art_source: 'color' }),
+          })
+        ).data
+        if (customFile) {
+          saved = (await GameService.uploadCustomAsset(saved.key, 'hero', customFile)).data
+        }
+        onSaved(saved)
+      } catch (err) {
+        console.error('Failed to save custom look:', err)
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
     if (Object.keys(pendingSelections).length === 0) {
       onClose()
       return
@@ -134,17 +177,18 @@ const EditGameAssetsModal = ({ game, open, onClose, onSaved, bannerOnly = false 
   }
 
   const getOptionsForTab = (tabIndex) => {
-    if (!options) return []
+    if (!options || TABS[tabIndex]?.type === '__custom__') return []
     return options[TABS[tabIndex].pool] || []
   }
 
-  const activeTab = TABS[activeTabIndex]
   const currentOptions = getOptionsForTab(activeTabIndex)
-  const hasPendingChanges = Object.keys(pendingSelections).length > 0
+  const hasPendingChanges = isCustomTab
+    ? customFile != null || customColor !== (game?.color || DEFAULT_GAME_COLOR) || customName.trim() !== (game?.name || '')
+    : Object.keys(pendingSelections).length > 0
 
   return (
     <Modal open={open} onClose={onClose}>
-      <Box sx={modalSx}>
+      <Box sx={{ ...modalSx, height: isCustomTab ? 'auto' : modalSx.height, maxHeight: '90vh' }}>
         {/* ── Header ── */}
         <Box
           sx={{
@@ -185,7 +229,44 @@ const EditGameAssetsModal = ({ game, open, onClose, onSaved, bannerOnly = false 
 
         {/* ── Content area ── */}
         <Box sx={{ flex: 1, overflow: 'auto', p: 3 }}>
-          {loadingOptions ? (
+          {isCustomTab ? (
+            <>
+              <Typography sx={{ color: '#FFFFFF99', fontSize: 13, mb: 2 }}>
+                Give this game a plain colour-block look instead of SteamGridDB art — handy when the
+                artwork is missing or wrong. The name and colour show on the block; an uploaded image
+                replaces it if you add one.
+              </Typography>
+              <CustomGameFields
+                name={customName}
+                color={customColor}
+                file={customFile}
+                onName={setCustomName}
+                onColor={setCustomColor}
+                onFile={setCustomFile}
+                existingHeroUrl={game?.hero_url}
+                nameLabel="Name shown on the block"
+              />
+              {game?.steamgriddb_id && game?.art_source && game.art_source !== 'steamgriddb' && (
+                <Button
+                  size="small"
+                  onClick={async () => {
+                    setSaving(true)
+                    try {
+                      const saved = (
+                        await GameService.updateGame(game.key ?? game.steamgriddb_id, { art_source: 'steamgriddb' })
+                      ).data
+                      onSaved(saved)
+                    } finally {
+                      setSaving(false)
+                    }
+                  }}
+                  sx={{ mt: 2, color: '#FFFFFF88', textTransform: 'none' }}
+                >
+                  ← Go back to SteamGridDB artwork
+                </Button>
+              )}
+            </>
+          ) : loadingOptions ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 180 }}>
               <CircularProgress size={32} sx={{ color: '#3399FF' }} />
             </Box>

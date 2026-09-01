@@ -120,6 +120,9 @@ class GameMetadata(db.Model):
     release_date        = db.Column(db.String(64), nullable=True)
     color               = db.Column(db.String(7), nullable=True)   # hex accent, e.g. "#3366cc"
     is_custom           = db.Column(db.Boolean, default=False, nullable=False)
+    # 'steamgriddb' (default) | 'custom' (only user-uploaded art) | 'color'
+    # ('color' => ignore all art, always render the colour block with the name)
+    art_source          = db.Column(db.String(16), nullable=False, default='steamgriddb', server_default='steamgriddb')
     hero_url            = db.Column(db.String(2048), nullable=True)
     logo_url            = db.Column(db.String(2048), nullable=True)
     icon_url            = db.Column(db.String(2048), nullable=True)
@@ -171,12 +174,16 @@ class GameMetadata(db.Model):
         else:
             base = f"/api/game/assets/{self.asset_key}"
 
+        art_source = self.art_source or 'steamgriddb'
+
         def art(slot_file):
-            # Only advertise a URL when the file is actually on disk. Stops the
-            # UI from rendering broken <img> for SteamGridDB games that had no
-            # hero/logo/icon available, and for custom games with no upload.
-            if adir is None:
+            # art_source == 'color' => the game deliberately uses the colour
+            # block (SteamGridDB art wrong/ugly); never advertise art.
+            if art_source == 'color' or adir is None:
                 return None
+            # Otherwise ('steamgriddb' or 'custom') use whatever's on disk —
+            # only advertise a URL when the file actually exists, so the UI
+            # never renders a broken <img>.
             for ext in ('.webp', '.png', '.jpg', '.jpeg'):
                 if (adir / f"{slot_file}{ext}").exists():
                     return f"{base}/{slot_file}.webp"
@@ -188,6 +195,7 @@ class GameMetadata(db.Model):
             "slug": self.slug,
             "key": self.route_key,
             "is_custom": bool(self.is_custom),
+            "art_source": art_source,
             "name": self.name,
             "release_date": self.release_date,
             "color": self.color or self._default_color(),
