@@ -370,21 +370,36 @@ function MainNavbar({
           />
           {open && (
             <>
-              <Typography
-                variant="div"
-                noWrap
-                onClick={() => navigate('/')}
-                sx={{
-                  cursor: 'pointer',
-                  fontWeight: 700,
-                  fontSize: 26,
-                  color: 'inherit',
-                  textDecoration: 'none',
-                  flex: 1,
-                }}
-              >
-                Fireshare
-              </Typography>
+              <Box onClick={() => navigate('/')} sx={{ cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                <Typography
+                  variant="div"
+                  noWrap
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: 26,
+                    color: 'inherit',
+                    textDecoration: 'none',
+                    lineHeight: 1.1,
+                    display: 'block',
+                  }}
+                >
+                  Fireshare
+                </Typography>
+                <Typography
+                  noWrap
+                  sx={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    letterSpacing: '0.08em',
+                    textTransform: 'uppercase',
+                    color: 'inherit',
+                    opacity: 0.55,
+                    display: 'block',
+                  }}
+                >
+                  forked by Nuko
+                </Typography>
+              </Box>
               <IconButton
                 onClick={handleDrawerCollapse}
                 sx={{
