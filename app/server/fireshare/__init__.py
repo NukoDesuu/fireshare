@@ -1,4 +1,4 @@
-import os, sys, re, copy, tempfile
+import os, sys, re, copy, tempfile, time
 import os.path
 try:
     import ldap
@@ -100,7 +100,22 @@ def update_config(path):
         with tempfile.NamedTemporaryFile('w', dir=dir, delete=False, suffix='.tmp') as tmp:
             tmp.write(content)
             tmp_path = tmp.name
-        os.replace(tmp_path, target)
+        # os.replace can transiently fail with PermissionError (WinError 5) on Windows
+        # when an AV scanner / indexer briefly holds a handle to the just-closed temp
+        # file. Retry with backoff; on POSIX this loop runs exactly once.
+        last_err = None
+        for attempt in range(10):
+            try:
+                os.replace(tmp_path, target)
+                return
+            except PermissionError as e:  # pragma: no cover - Windows-specific race
+                last_err = e
+                time.sleep(0.1 * (attempt + 1))
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise last_err
 
     from .constants import DEFAULT_CONFIG
     if not path.exists():

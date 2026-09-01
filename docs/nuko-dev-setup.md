@@ -59,16 +59,14 @@ python -m flask db upgrade
 python -m flask run --host=127.0.0.1 --port=3001
 ```
 
-### KNOWN WINDOWS ISSUE (unresolved)
+### Windows `atomic_write` race — FIXED in nuko-build
 
-`fireshare/__init__.py` `atomic_write()` does `os.replace(tmp, target)` for
-`config.json`. On Windows this throws `PermissionError: [WinError 5] Access is
-denied` — likely a Defender/indexer handle race on the temp file, or NTFS
-replace-while-locked. Options:
-  1. Run the backend under **WSL** instead (sidesteps it entirely) — recommended.
-  2. Add a retry loop / `time.sleep` fallback in `atomic_write` for `os.replace`
-     (would be a legit nuko-build fix; upstream would probably take the PR too).
-  3. Exclude the repo dir from Windows Defender real-time scanning.
+`fireshare/__init__.py` `atomic_write()` used to do a bare `os.replace(tmp, target)`
+for `config.json`, which on Windows throws `PermissionError: [WinError 5] Access is
+denied` when Defender/the indexer briefly holds a handle to the just-closed temp
+file. nuko-build now retries `os.replace` with backoff (10 attempts, ~5.5s max);
+on POSIX the loop runs exactly once. If you still hit it, exclude the repo dir from
+Windows Defender real-time scanning, or run the backend under WSL.
 
 Frontend dev doesn't need the backend for pure UI/styling work — Vite serves the
 SPA; API calls just 502 until the backend is up.
