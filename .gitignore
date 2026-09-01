@@ -138,6 +138,7 @@ celerybeat.pid
 # Environments
 .env.dev
 .venv
+.venv-requirements.txt
 env/
 venv/
 ENV/

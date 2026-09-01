@@ -1,0 +1,86 @@
+# Fireshare — Portainer stack for NukoAtHome (Unraid host)
+# nuko-build fork. Deploy as a Portainer "Stack" (Stacks -> Add stack -> Web editor).
+#
+# ── BEFORE FIRST DEPLOY ──────────────────────────────────────────────────────
+#  1. Stop + remove the Unraid-managed `fireshare` container (Docker tab).
+#     Do NOT tick "also remove image". Bind mounts are never touched.
+#     The Unraid user-template stays under Add Container -> user templates = rollback.
+#  2. Fill in every  <<< FILL >>>  below from:  docker inspect fireshare
+#     — SECRET_KEY especially: reuse the REAL value or all sessions + share
+#       tokens + password hashes salted with it break.
+#  3. Host is already `docker login ghcr.io` with a read:packages PAT.
+#     If Portainer still can't pull: Registries -> Add -> Custom, ghcr.io,
+#     user NukoDesuu, the PAT — then pick it on the stack.
+#  4. Verify all four bind-mount SOURCE paths exist on the host BEFORE deploy.
+#     A wrong path => Docker silently creates an empty dir => empty library.
+# ────────────────────────────────────────────────────────────────────────────
+
+services:
+  fireshare:
+    container_name: fireshare
+    image: ghcr.io/nukodesuu/fireshare:latest
+    restart: unless-stopped
+
+    # GPU (NVENC). The Unraid nvidia plugin registers the `nvidia` runtime with
+    # dockerd, so this line is the simplest path and matches the current setup.
+    # If Portainer/compose rejects `runtime:`, delete it and use the `deploy:`
+    # block at the bottom instead.
+    runtime: nvidia
+
+    ports:
+      - "8080:80"                       # <<< CONFIRM host port from inspect (PortBindings) >>>
+
+    volumes:
+      - /mnt/user/fireshare_media:/videos
+      - /mnt/user/fireshare_media:/images
+      - /mnt/user/appdata/fireshare/data:/data
+      - /mnt/user/appdata/fireshare/processed:/processed
+
+    environment:
+      # ── Admin (see repo compose notes: safe to remove after first boot) ──
+      - ADMIN_USERNAME=admin            # <<< FILL from inspect >>>
+      - ADMIN_PASSWORD=admin            # <<< FILL from inspect (or remove if already set once) >>>
+      - SECRET_KEY=CHANGEME             # <<< FILL — MUST be the existing real value >>>
+
+      # ── Transcoding (current prod values) ──
+      - ENABLE_TRANSCODING=true
+      - TRANSCODE_GPU=true
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - NVIDIA_VISIBLE_DEVICES=all      # <<< CONFIRM from inspect (may pin a GPU UUID) >>>
+
+      # ── Library scan / thumbnails ──
+      - MINUTES_BETWEEN_VIDEO_SCANS=5   # <<< CONFIRM from inspect >>>
+      - THUMBNAIL_VIDEO_LOCATION=0      # <<< CONFIRM from inspect >>>
+
+      # ── Ownership: Unraid 'nobody:users'. Backup showed 99:100, NOT 1000. ──
+      - PUID=99                         # <<< CONFIRM from inspect >>>
+      - PGID=100                        # <<< CONFIRM from inspect >>>
+
+      # ── OpenGraph for shared links (no http/https, no quotes) ──
+      - DOMAIN=                         # <<< FILL from inspect if set >>>
+
+      - TZ=Asia/Bangkok                 # <<< CONFIRM from inspect >>>
+
+      # ── nuko-build: keep upstream release-note checks; override if wanted ──
+      # - UPDATE_CHECK_REPO=ShaneIsrael/fireshare
+
+      # ── Optional / only if present in inspect ──
+      # - STEAMGRIDDB_API_KEY=
+      # - LOGIN_IP_WHITELIST=
+      # - LOGIN_IP_WHITELIST_TRUSTED_PROXIES=1
+      # - ANALYTICS_TRACKING_SCRIPT=
+      # - FIRESHARE_PORT=80
+
+    # Fireshare has no bundled healthcheck; Unraid ran with --no-healthcheck.
+    # Leaving it unset = same behaviour.
+
+# ── Alternative GPU wiring — use INSTEAD of `runtime: nvidia` above if needed ──
+#    (requires the nvidia container toolkit's CDI / device plugin)
+#
+#    deploy:
+#      resources:
+#        reservations:
+#          devices:
+#            - driver: nvidia
+#              count: 1
+#              capabilities: [gpu]
