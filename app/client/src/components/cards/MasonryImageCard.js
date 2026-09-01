@@ -119,6 +119,7 @@ const MasonryImageCard = ({
     if (!update) return
     if (update.title !== undefined) setTitle(update.title)
     if (update.private !== undefined) setPrivateView(update.private)
+    if (update.tags !== undefined) setLocalTags(update.tags)
   }
 
   return (
@@ -334,9 +335,15 @@ const MasonryImageCard = ({
             </Box>
           </Box>
           {localTags.length > 0 && (
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5, pointerEvents: 'auto' }}>
               {localTags.map((tag) => (
-                <TagChip key={tag.id} tag={tag} size="small" />
+                <TagChip
+                  key={tag.id}
+                  name={tag.name}
+                  color={tag.color}
+                  href={`/tags/${tag.id}`}
+                  size="small"
+                />
               ))}
             </Box>
           )}

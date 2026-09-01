@@ -9,6 +9,7 @@ import {
   IconButton,
   Tooltip,
   Divider,
+  Autocomplete,
   useMediaQuery,
   useTheme,
 } from '@mui/material'
@@ -21,10 +22,11 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import { TransformWrapper, TransformComponent } from 'react-zoom-pan-pinch'
 import { CopyToClipboard } from 'react-copy-to-clipboard'
-import { ImageService } from '../../services'
+import { ImageService, TagService } from '../../services'
 import { getPublicImageUrl, getImageUrl } from '../../common/utils'
 import { labelSx, inputSx, dialogPaperSx } from '../../common/modalStyles'
 import GameSearch from '../game/GameSearch'
+import TagChip from '../ui/TagChip'
 import DateField from './DateField'
 
 const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onNext, onPrev }) => {
@@ -33,6 +35,9 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
   const [title, setTitle] = React.useState('')
   const [privateView, setPrivateView] = React.useState(false)
   const [selectedGame, setSelectedGame] = React.useState(null)
+  const [localTags, setLocalTags] = React.useState([])
+  const [allTags, setAllTags] = React.useState([])
+  const [tagInput, setTagInput] = React.useState('')
   const [imgLoaded, setImgLoaded] = React.useState(false)
   const [showSwipeHint, setShowSwipeHint] = React.useState(false)
   const [panningDisabled, setPanningDisabled] = React.useState(true)
@@ -55,6 +60,8 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
       setTitle('')
       setPrivateView(false)
       setSelectedGame(null)
+      setLocalTags([])
+      setTagInput('')
       setImgLoaded(false)
       setShowSwipeHint(false)
       setPanningDisabled(true)
@@ -89,6 +96,13 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
     ImageService.getGame(image.image_id)
       .then((res) => setSelectedGame(res.data?.game || null))
       .catch(() => setSelectedGame(null))
+    setLocalTags(image.tags || [])
+    setTagInput('')
+    if (authenticated) {
+      TagService.getTags()
+        .then((res) => setAllTags(res.data || []))
+        .catch(() => setAllTags([]))
+    }
 
     if (!wasOpenRef.current) {
       wasOpenRef.current = true
@@ -195,6 +209,7 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
       title: latestTitleRef.current,
       private: privateView,
       game: selectedGame,
+      tags: localTags,
       ...(latestCreatedAtRef.current !== undefined && { created_at: latestCreatedAtRef.current }),
     })
   }
@@ -220,6 +235,34 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
       alertHandler?.({ open: true, type: 'info', message: 'Game link removed' })
     } catch (err) {
       alertHandler?.({ open: true, type: 'error', message: 'Failed to unlink game' })
+    }
+  }
+
+  const handleAddTag = async (rawName) => {
+    const name = (rawName || '').trim().replace(/\s+/g, '_').slice(0, 12)
+    if (!name) return
+    if (localTags.find((t) => (t.name || '').toLowerCase() === name.toLowerCase())) return
+    try {
+      let tag = allTags.find((t) => t.name.toLowerCase() === name.toLowerCase())
+      if (!tag) {
+        const res = await TagService.createTag({ name })
+        tag = res.data
+        setAllTags((prev) => [...prev, tag])
+      }
+      await TagService.addTagToImage(imageId, tag.id)
+      setLocalTags((prev) => [...prev, tag])
+      setTagInput('')
+    } catch (err) {
+      alertHandler?.({ open: true, type: 'error', message: err.response?.data || 'Failed to add tag.' })
+    }
+  }
+
+  const handleRemoveTag = async (tagId) => {
+    try {
+      await TagService.removeTagFromImage(imageId, tagId)
+      setLocalTags((prev) => prev.filter((t) => t.id !== tagId))
+    } catch (err) {
+      alertHandler?.({ open: true, type: 'error', message: 'Failed to remove tag.' })
     }
   }
 
@@ -604,6 +647,73 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
                   </Box>
                 )}
               </Box>
+            )}
+
+            {/* Tags */}
+            {authenticated ? (
+              <Box>
+                <Typography sx={labelSx}>Tags</Typography>
+                <Autocomplete
+                  multiple
+                  freeSolo
+                  size="small"
+                  options={allTags.filter((t) => !localTags.find((lt) => lt.id === t.id))}
+                  getOptionLabel={(o) => (typeof o === 'string' ? o : o.name)}
+                  value={localTags}
+                  inputValue={tagInput}
+                  onInputChange={(_, v) => setTagInput(v)}
+                  onChange={(_, values, reason, detail) => {
+                    if (reason === 'removeOption' && detail?.option?.id) {
+                      handleRemoveTag(detail.option.id)
+                    } else if (reason === 'selectOption' && detail?.option) {
+                      handleAddTag(detail.option.name)
+                    } else if (reason === 'createOption') {
+                      handleAddTag(typeof detail?.option === 'string' ? detail.option : detail?.option?.name)
+                    }
+                  }}
+                  renderTags={(value, getTagProps) =>
+                    value.map((tag, idx) => {
+                      const { onDelete, key, ...tagProps } = getTagProps({ index: idx })
+                      return (
+                        <TagChip
+                          key={tag.id ?? `new-${idx}`}
+                          name={tag.name}
+                          color={tag.color}
+                          size="small"
+                          onDelete={onDelete}
+                          {...tagProps}
+                        />
+                      )
+                    })
+                  }
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      size="small"
+                      placeholder="Add tags..."
+                      sx={inputSx}
+                      inputProps={{ ...params.inputProps, maxLength: 12 }}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ',') && tagInput.trim()) {
+                          e.preventDefault()
+                          handleAddTag(tagInput)
+                        }
+                      }}
+                    />
+                  )}
+                />
+              </Box>
+            ) : (
+              localTags.length > 0 && (
+                <Box>
+                  <Typography sx={labelSx}>Tags</Typography>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                    {localTags.map((tag) => (
+                      <TagChip key={tag.id} name={tag.name} color={tag.color} size="small" />
+                    ))}
+                  </Box>
+                </Box>
+              )
             )}
 
             {/* Share link */}

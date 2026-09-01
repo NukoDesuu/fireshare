@@ -7,7 +7,10 @@ from flask_login import login_required, current_user
 from sqlalchemy import func
 
 from .. import db, logger, util
-from ..models import Video, VideoInfo, VideoView, VideoGameLink, VideoTagLink, CustomTag
+from ..models import (
+    Video, VideoInfo, VideoView, VideoGameLink, VideoTagLink, CustomTag,
+    Image, ImageInfo, ImageView, ImageGameLink, ImageTagLink,
+)
 from . import api
 from .helpers import cancel_pending_transcode_jobs, delete_video_files
 
@@ -27,36 +30,61 @@ def _regenerate_boomerang_bg(video_id, extension, processed_directory):
 
 @api.route('/api/tags', methods=["GET"])
 def get_tags():
-    if current_user.is_authenticated:
+    authed = current_user.is_authenticated
+
+    if authed:
         tags = CustomTag.query.order_by(CustomTag.name).all()
     else:
+        # Public: a tag is visible if it's on at least one public video OR
+        # one public image.
+        video_tag_ids = (
+            db.session.query(VideoTagLink.tag_id)
+            .join(Video, Video.video_id == VideoTagLink.video_id)
+            .join(VideoInfo, VideoInfo.video_id == VideoTagLink.video_id)
+            .filter(Video.available.is_(True), VideoInfo.private.is_(False))
+        )
+        image_tag_ids = (
+            db.session.query(ImageTagLink.tag_id)
+            .join(Image, Image.image_id == ImageTagLink.image_id)
+            .join(ImageInfo, ImageInfo.image_id == ImageTagLink.image_id)
+            .filter(Image.available.is_(True), ImageInfo.private.is_(False))
+        )
+        visible_ids = {r[0] for r in video_tag_ids.all()} | {r[0] for r in image_tag_ids.all()}
         tags = (
-            db.session.query(CustomTag)
-            .join(VideoTagLink)
-            .join(Video)
-            .join(VideoInfo)
-            .filter(
-                Video.available.is_(True),
-                VideoInfo.private.is_(False),
-            )
-            .distinct()
-            .order_by(CustomTag.name)
-            .all()
+            CustomTag.query.filter(CustomTag.id.in_(visible_ids)).order_by(CustomTag.name).all()
+            if visible_ids else []
         )
 
     result = []
     for tag in tags:
         t = tag.json()
-        links = (
+
+        video_links = (
             db.session.query(VideoTagLink)
             .join(Video, Video.video_id == VideoTagLink.video_id)
             .filter(VideoTagLink.tag_id == tag.id, Video.available.is_(True))
         )
-        if not current_user.is_authenticated:
-            links = links.join(VideoInfo, VideoInfo.video_id == VideoTagLink.video_id).filter(VideoInfo.private.is_(False))
-        t["video_count"] = links.count()
-        random_link = links.order_by(func.random()).first()
-        t["preview_video_id"] = random_link.video_id if random_link else None
+        image_links = (
+            db.session.query(ImageTagLink)
+            .join(Image, Image.image_id == ImageTagLink.image_id)
+            .filter(ImageTagLink.tag_id == tag.id, Image.available.is_(True))
+        )
+        if not authed:
+            video_links = video_links.join(
+                VideoInfo, VideoInfo.video_id == VideoTagLink.video_id
+            ).filter(VideoInfo.private.is_(False))
+            image_links = image_links.join(
+                ImageInfo, ImageInfo.image_id == ImageTagLink.image_id
+            ).filter(ImageInfo.private.is_(False))
+
+        t["video_count"] = video_links.count()
+        t["image_count"] = image_links.count()
+
+        random_video = video_links.order_by(func.random()).first()
+        t["preview_video_id"] = random_video.video_id if random_video else None
+        random_image = image_links.order_by(func.random()).first()
+        t["preview_image_id"] = random_image.image_id if random_image else None
+
         result.append(t)
     return jsonify(result)
 
@@ -118,10 +146,14 @@ def delete_tag(tag_id):
         return Response(status=404, response='Tag not found.')
 
     delete_videos = request.args.get('delete_videos', 'false').lower() == 'true'
+    delete_images = request.args.get('delete_images', 'false').lower() == 'true'
 
     video_links = VideoTagLink.query.filter_by(tag_id=tag_id).all()
+    image_links = ImageTagLink.query.filter_by(tag_id=tag_id).all()
 
-    orphaned_folder_ids = set()
+    orphaned_video_folder_ids = set()
+    orphaned_image_folder_ids = set()
+
     if delete_videos:
         paths = current_app.config['PATHS']
         for link in video_links:
@@ -130,7 +162,7 @@ def delete_tag(tag_id):
                 db.session.delete(link)
                 continue
             if video.folder_id is not None:
-                orphaned_folder_ids.add(video.folder_id)
+                orphaned_video_folder_ids.add(video.folder_id)
             file_path = paths['video'] / video.path
             link_path = paths['processed'] / 'video_links' / f"{video.video_id}{video.extension}"
             derived_path = paths['processed'] / 'derived' / video.video_id
@@ -145,13 +177,28 @@ def delete_tag(tag_id):
         for link in video_links:
             db.session.delete(link)
 
+    if delete_images:
+        from .image import purge_image
+        for link in image_links:
+            image = link.image
+            if image is None:
+                db.session.delete(link)
+                continue
+            folder_id = purge_image(image, commit=False)
+            if folder_id is not None:
+                orphaned_image_folder_ids.add(folder_id)
+    else:
+        for link in image_links:
+            db.session.delete(link)
+
     db.session.delete(tag)
     db.session.commit()
 
-    if delete_videos:
-        from ..models import MediaFolder
-        for folder_id in orphaned_folder_ids:
-            MediaFolder.cleanup_if_orphaned(folder_id, Video)
+    from ..models import MediaFolder
+    for folder_id in orphaned_video_folder_ids:
+        MediaFolder.cleanup_if_orphaned(folder_id, Video)
+    for folder_id in orphaned_image_folder_ids:
+        MediaFolder.cleanup_if_orphaned(folder_id, Image)
 
     return Response(status=200)
 
@@ -179,10 +226,43 @@ def get_tag_videos(tag_id):
     return jsonify(videos_json)
 
 
+@api.route('/api/tags/<int:tag_id>/images', methods=["GET"])
+def get_tag_images(tag_id):
+    tag = db.session.get(CustomTag, tag_id)
+    if not tag:
+        return Response(status=404, response='Tag not found.')
+
+    links = ImageTagLink.query.filter_by(tag_id=tag_id).all()
+    images_json = []
+    for link in links:
+        img = link.image
+        if not img:
+            continue
+        if not current_user.is_authenticated:
+            if not img.available:
+                continue
+            if not img.info or img.info.private:
+                continue
+        j = img.json()
+        j["view_count"] = ImageView.count(img.image_id)
+        j["tags"] = [l.tag.json() for l in ImageTagLink.query.filter_by(image_id=img.image_id).all() if l.tag]
+        game_link = ImageGameLink.query.filter_by(image_id=img.image_id).first()
+        j["game"] = game_link.game.json() if game_link and game_link.game else None
+        images_json.append(j)
+
+    return jsonify(images_json)
+
+
 @api.route('/api/videos/<video_id>/tags', methods=["GET"])
 def get_video_tags(video_id):
     links = VideoTagLink.query.filter_by(video_id=video_id).all()
     return jsonify([l.tag.json() for l in links])
+
+
+@api.route('/api/images/<image_id>/tags', methods=["GET"])
+def get_image_tags_list(image_id):
+    links = ImageTagLink.query.filter_by(image_id=image_id).all()
+    return jsonify([l.tag.json() for l in links if l.tag])
 
 
 @api.route('/api/videos/<video_id>/tags', methods=["POST"])

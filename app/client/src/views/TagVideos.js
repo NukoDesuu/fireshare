@@ -5,6 +5,9 @@ import { useParams } from 'react-router-dom'
 import Select from 'react-select'
 import { TagService } from '../services'
 import VideoCards from '../components/cards/VideoCards'
+import ImageCards from '../components/cards/ImageCards'
+import EditImageModal from '../components/modal/EditImageModal'
+import SnackbarAlert from '../components/alert/SnackbarAlert'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import { SORT_OPTIONS } from '../common/constants'
 import { sortSelectTheme as selectSortTheme } from '../common/reactSelectThemes'
@@ -13,6 +16,9 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
   const { tagId } = useParams()
   const [videos, setVideos] = React.useState([])
   const [filteredVideos, setFilteredVideos] = React.useState([])
+  const [images, setImages] = React.useState([])
+  const [modalImage, setModalImage] = React.useState(null)
+  const [alert, setAlert] = React.useState({ open: false })
   const [search, setSearch] = React.useState(searchText)
   const [tag, setTag] = React.useState(null)
   const [loading, setLoading] = React.useState(true)
@@ -26,21 +32,55 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
     setFilteredVideos(videos.filter((v) => v.info?.title?.search(new RegExp(searchText, 'i')) >= 0))
   }
 
+  const filteredImages = React.useMemo(() => {
+    if (!searchText) return images
+    const re = new RegExp(searchText, 'i')
+    return images.filter((im) => (im.info?.title || im.path || '').search(re) >= 0)
+  }, [images, searchText])
+
   React.useEffect(() => {
-    Promise.all([TagService.getTags(), TagService.getTagVideos(tagId)])
-      .then(([tagsRes, videosRes]) => {
+    Promise.all([TagService.getTags(), TagService.getTagVideos(tagId), TagService.getTagImages(tagId)])
+      .then(([tagsRes, videosRes, imagesRes]) => {
         const foundTag = tagsRes.data.find((t) => t.id === parseInt(tagId))
         setTag(foundTag || null)
         const fetchedVideos = videosRes.data || []
         setVideos(fetchedVideos)
         setFilteredVideos(fetchedVideos)
+        setImages(imagesRes.data || [])
         setLoading(false)
       })
       .catch((err) => {
-        console.error('Error fetching tag videos:', err)
+        console.error('Error fetching tag media:', err)
         setLoading(false)
       })
   }, [tagId])
+
+  const handleImageOpen = React.useCallback((img) => setModalImage(img), [])
+
+  const handleImageModalClose = (update) => {
+    if (update && modalImage) {
+      const apply = (im) => {
+        if (im.image_id !== modalImage.image_id) return im
+        return {
+          ...im,
+          info: {
+            ...im.info,
+            ...(update.title !== undefined && { title: update.title }),
+            ...(update.private !== undefined && { private: update.private }),
+          },
+          ...(update.game !== undefined && { game: update.game }),
+          ...(update.tags !== undefined && { tags: update.tags }),
+        }
+      }
+      setImages((prev) =>
+        prev
+          .map(apply)
+          // if the image lost this tag, drop it from the list
+          .filter((im) => (im.tags || []).some((t) => t.id === parseInt(tagId)) || im.image_id !== modalImage.image_id),
+      )
+    }
+    setModalImage(null)
+  }
 
   React.useEffect(() => {
     setToolbarTarget(document.getElementById('navbar-toolbar-extra'))
@@ -213,9 +253,54 @@ const TagVideos = ({ cardSize, authenticated, searchText }) => {
       </Box>
 
       <Box sx={{ p: 3 }}>
-        <VideoCards videos={sortedVideos} authenticated={authenticated} size={cardSize} feedView={false} />
+        {sortedVideos.length > 0 && (
+          <VideoCards videos={sortedVideos} authenticated={authenticated} size={cardSize} feedView={false} />
+        )}
+
+        {filteredImages.length > 0 && (
+          <Box sx={{ mt: sortedVideos.length > 0 ? 4 : 0 }}>
+            {sortedVideos.length > 0 && (
+              <Typography
+                sx={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: '#FFFFFF66',
+                  letterSpacing: 1.2,
+                  textTransform: 'uppercase',
+                  mb: 1.5,
+                }}
+              >
+                Images
+              </Typography>
+            )}
+            <ImageCards
+              images={filteredImages}
+              authenticated={authenticated}
+              feedView={!authenticated}
+              size={cardSize}
+              onImageOpen={handleImageOpen}
+            />
+          </Box>
+        )}
+
+        {sortedVideos.length === 0 && filteredImages.length === 0 && (
+          <Typography sx={{ color: '#FFFFFF44', fontSize: 15, textAlign: 'center', mt: 6 }}>
+            Nothing tagged here yet.
+          </Typography>
+        )}
       </Box>
       </Box>
+
+      <EditImageModal
+        open={Boolean(modalImage)}
+        onClose={handleImageModalClose}
+        image={modalImage}
+        alertHandler={setAlert}
+        authenticated={authenticated}
+      />
+      <SnackbarAlert severity={alert.type} open={alert.open} setOpen={(open) => setAlert({ ...alert, open })}>
+        {alert.message}
+      </SnackbarAlert>
     </>
   )
 }

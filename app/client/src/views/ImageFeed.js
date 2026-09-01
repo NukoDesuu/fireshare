@@ -288,6 +288,7 @@ const ImageFeed = ({ authenticated, searchText, cardSize, selectedImageFolder, o
           },
           ...(update.game !== undefined && { game: update.game }),
           ...(update.created_at !== undefined && { created_at: update.created_at }),
+          ...(update.tags !== undefined && { tags: update.tags }),
         }
       }
       setImages((prev) => prev.map(updateImage))

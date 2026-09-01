@@ -7,15 +7,18 @@ const service = {
   getTagVideos(tagId) {
     return Api().get(`/api/tags/${tagId}/videos`)
   },
+  getTagImages(tagId) {
+    return Api().get(`/api/tags/${tagId}/images`)
+  },
   createTag(data) {
     return Api().post('/api/tags', data)
   },
   updateTag(tagId, data) {
     return Api().put(`/api/tags/${tagId}`, data)
   },
-  deleteTag(tagId, deleteVideos = false) {
+  deleteTag(tagId, deleteVideos = false, deleteImages = false) {
     return Api().delete(`/api/tags/${tagId}`, {
-      params: { delete_videos: deleteVideos },
+      params: { delete_videos: deleteVideos, delete_images: deleteImages },
     })
   },
   getVideoTags(videoId) {
@@ -26,6 +29,15 @@ const service = {
   },
   removeTagFromVideo(videoId, tagId) {
     return Api().delete(`/api/videos/${videoId}/tags/${tagId}`)
+  },
+  getImageTags(imageId) {
+    return Api().get(`/api/images/${imageId}/tags`)
+  },
+  addTagToImage(imageId, tagId) {
+    return Api().post(`/api/images/${imageId}/tags`, { tag_id: tagId })
+  },
+  removeTagFromImage(imageId, tagId) {
+    return Api().delete(`/api/images/${imageId}/tags/${tagId}`)
   },
   bulkAssign(tagId, videoIds) {
     return Api().post('/api/tags/bulk-assign', { tag_id: tagId, video_ids: videoIds })

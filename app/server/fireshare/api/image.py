@@ -319,6 +319,39 @@ def update_image_details(image_id):
     return Response(status=200)
 
 
+def purge_image(img, commit=True):
+    """Delete an Image's files and DB rows. Returns the folder_id it belonged to
+    (or None) so the caller can run MediaFolder.cleanup_if_orphaned. Shared by
+    the single-image delete endpoint and the delete-tag-with-images path."""
+    image_id = img.image_id
+    folder_id = img.folder_id
+    paths = current_app.config['PATHS']
+
+    image_directory = current_app.config.get('IMAGE_DIRECTORY')
+    if image_directory:
+        original_path = Path(image_directory) / img.path
+        if original_path.exists():
+            original_path.unlink()
+
+    link_path = paths['processed'] / 'image_links' / f"{image_id}{img.extension}"
+    if link_path.exists() or link_path.is_symlink():
+        link_path.unlink()
+
+    derived_path = paths['processed'] / 'derived' / image_id
+    if derived_path.exists():
+        import shutil
+        shutil.rmtree(derived_path)
+
+    ImageTagLink.query.filter_by(image_id=image_id).delete()
+    ImageGameLink.query.filter_by(image_id=image_id).delete()
+    ImageView.query.filter_by(image_id=image_id).delete()
+    ImageInfo.query.filter_by(image_id=image_id).delete()
+    Image.query.filter_by(image_id=image_id).delete()
+    if commit:
+        db.session.commit()
+    return folder_id
+
+
 @api.route('/api/image/delete/<image_id>', methods=['DELETE'])
 @login_required
 @demo_restrict
@@ -327,35 +360,7 @@ def delete_image(image_id):
     if not img:
         return Response(status=404)
 
-    folder_id = img.folder_id
-    paths = current_app.config['PATHS']
-
-    # Remove original image file
-    image_directory = current_app.config.get('IMAGE_DIRECTORY')
-    if image_directory:
-        original_path = Path(image_directory) / img.path
-        if original_path.exists():
-            original_path.unlink()
-
-    # Remove symlink
-    link_path = paths['processed'] / 'image_links' / f"{image_id}{img.extension}"
-    if link_path.exists() or link_path.is_symlink():
-        link_path.unlink()
-
-    # Remove derived data
-    derived_path = paths['processed'] / 'derived' / image_id
-    if derived_path.exists():
-        import shutil
-        shutil.rmtree(derived_path)
-
-    # Remove DB records
-    ImageTagLink.query.filter_by(image_id=image_id).delete()
-    ImageGameLink.query.filter_by(image_id=image_id).delete()
-    ImageView.query.filter_by(image_id=image_id).delete()
-    ImageInfo.query.filter_by(image_id=image_id).delete()
-    Image.query.filter_by(image_id=image_id).delete()
-    db.session.commit()
-
+    folder_id = purge_image(img)
     MediaFolder.cleanup_if_orphaned(folder_id, Image)
     return Response(status=200)
 

@@ -28,7 +28,7 @@ import LocalOfferIcon from '@mui/icons-material/LocalOffer'
 import { useNavigate } from 'react-router-dom'
 import { SketchPicker } from 'react-color'
 import { TagService } from '../services'
-import { getPosterUrl } from '../common/utils'
+import { getPosterUrl, getImageThumbnailUrl } from '../common/utils'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import { labelSx, inputSx, dialogPaperSx, dialogTitleSx } from '../common/modalStyles'
 
@@ -83,6 +83,7 @@ const Tags = ({ authenticated, searchText }) => {
   const [selectedTags, setSelectedTags] = React.useState(new Set())
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
   const [deleteAssociatedVideos, setDeleteAssociatedVideos] = React.useState(false)
+  const [deleteAssociatedImages, setDeleteAssociatedImages] = React.useState(false)
   const [newTagDialogOpen, setNewTagDialogOpen] = React.useState(false)
   const [newTagName, setNewTagName] = React.useState('')
   const [newTagColor, setNewTagColor] = React.useState('#1a3a5c')
@@ -152,11 +153,16 @@ const Tags = ({ authenticated, searchText }) => {
 
   const handleDeleteConfirm = async () => {
     try {
-      await Promise.all(Array.from(selectedTags).map((tagId) => TagService.deleteTag(tagId, deleteAssociatedVideos)))
+      await Promise.all(
+        Array.from(selectedTags).map((tagId) =>
+          TagService.deleteTag(tagId, deleteAssociatedVideos, deleteAssociatedImages),
+        ),
+      )
       loadTags()
       setSelectedTags(new Set())
       setDeleteDialogOpen(false)
       setDeleteAssociatedVideos(false)
+      setDeleteAssociatedImages(false)
       setEditMode(false)
     } catch (err) {
       console.error('Error deleting tags:', err)
@@ -324,6 +330,13 @@ const Tags = ({ authenticated, searchText }) => {
             .map((tag, index) => {
               const isSelected = selectedTags.has(tag.id)
               const color = normalizeTagColor(tag.color || '#1a3a5c')
+              const previewUrl = tag.preview_video_id
+                ? getPosterUrl(tag.preview_video_id)
+                : tag.preview_image_id
+                  ? getImageThumbnailUrl(tag.preview_image_id)
+                  : null
+              const videoCount = tag.video_count ?? 0
+              const imageCount = tag.image_count ?? 0
 
               return (
                 <Grid item xs={12} sm={6} md={4} lg={3} xl={2} key={tag.id}>
@@ -342,7 +355,7 @@ const Tags = ({ authenticated, searchText }) => {
                         cursor: 'pointer',
                         border: isSelected ? '3px solid' : '2px solid',
                         borderColor: cardBorderColor(color),
-                        ...(!tag.preview_video_id && { bgcolor: `${color}44` }),
+                        ...(!previewUrl && { bgcolor: `${color}44` }),
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -357,13 +370,13 @@ const Tags = ({ authenticated, searchText }) => {
                         boxShadow: `inset 0 0 0 1px ${cardBorderColor(color)}, 0 4px 16px #00000066`,
                       }}
                     >
-                      {tag.preview_video_id && (
+                      {previewUrl && (
                         <>
                           <Box
                             sx={{
                               position: 'absolute',
                               inset: 0,
-                              backgroundImage: `url(${getPosterUrl(tag.preview_video_id)})`,
+                              backgroundImage: `url(${previewUrl})`,
                               backgroundSize: 'cover',
                               backgroundPosition: 'center',
                               filter: 'saturate(0.25)',
@@ -471,7 +484,14 @@ const Tags = ({ authenticated, searchText }) => {
                             letterSpacing: '0.08em',
                           }}
                         >
-                          {tag.video_count ?? 0} video{tag.video_count !== 1 ? 's' : ''}
+                          {[
+                            videoCount > 0 || imageCount === 0
+                              ? `${videoCount} video${videoCount !== 1 ? 's' : ''}`
+                              : null,
+                            imageCount > 0 ? `${imageCount} image${imageCount !== 1 ? 's' : ''}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </Typography>
                       </Box>
                     </Box>
@@ -501,12 +521,23 @@ const Tags = ({ authenticated, searchText }) => {
             }
             label="Also delete associated videos"
           />
+          <FormControlLabel
+            control={
+              <Checkbox
+                checked={deleteAssociatedImages}
+                onChange={(e) => setDeleteAssociatedImages(e.target.checked)}
+                sx={{ color: 'error.main', '&.Mui-checked': { color: 'error.main' } }}
+              />
+            }
+            label="Also delete associated images"
+          />
         </DialogContent>
         <DialogActions>
           <Button
             onClick={() => {
               setDeleteDialogOpen(false)
               setDeleteAssociatedVideos(false)
+              setDeleteAssociatedImages(false)
             }}
             sx={{ borderRadius: '8px', color: 'white', borderColor: 'white' }}
           >
