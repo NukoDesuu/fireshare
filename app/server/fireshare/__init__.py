@@ -100,15 +100,16 @@ def update_config(path):
         with tempfile.NamedTemporaryFile('w', dir=dir, delete=False, suffix='.tmp') as tmp:
             tmp.write(content)
             tmp_path = tmp.name
-        # os.replace can transiently fail with PermissionError (WinError 5) on Windows
-        # when an AV scanner / indexer briefly holds a handle to the just-closed temp
-        # file. Retry with backoff; on POSIX this loop runs exactly once.
+        # os.replace onto `target` requires no open handle to target on Windows
+        # (WinError 5). Callers must close any reader first. A short retry also
+        # absorbs a transient AV/indexer handle race on the temp file; on POSIX
+        # this succeeds on the first attempt.
         last_err = None
         for attempt in range(10):
             try:
                 os.replace(tmp_path, target)
                 return
-            except PermissionError as e:  # pragma: no cover - Windows-specific race
+            except PermissionError as e:  # pragma: no cover - Windows-specific
                 last_err = e
                 time.sleep(0.1 * (attempt + 1))
         try:
@@ -121,21 +122,26 @@ def update_config(path):
     if not path.exists():
         atomic_write(path, json.dumps(DEFAULT_CONFIG, indent=2))
 
-    with open(path, 'r') as configfile:
-        try:
+    # Read and close before any atomic_write below: on Windows os.replace fails
+    # with WinError 5 if a handle to `path` is still open.
+    try:
+        with open(path, 'r') as configfile:
             current = json.load(configfile)
-        except:
-            backup = path.with_suffix('.json.bak')
-            logger.warning(f"Invalid config.json at {str(path)}, backing up to {str(backup)} and resetting to defaults")
-            path.rename(backup)
-            atomic_write(path, json.dumps(DEFAULT_CONFIG, indent=2))
-            current = copy.deepcopy(DEFAULT_CONFIG)
-        # If image_defaults is missing, inherit from video_defaults so privacy stays consistent
-        if 'image_defaults' not in current.get('app_config', {}):
-            video_private = current.get('app_config', {}).get('video_defaults', {}).get('private', True)
-            current.setdefault('app_config', {})['image_defaults'] = {'private': video_private}
-        updated = combine(copy.deepcopy(DEFAULT_CONFIG), current)
-        atomic_write(path, json.dumps(updated, indent=2))
+    except (json.JSONDecodeError, ValueError):
+        backup = path.with_suffix('.json.bak')
+        logger.warning(f"Invalid config.json at {str(path)}, backing up to {str(backup)} and resetting to defaults")
+        if backup.exists():
+            backup.unlink()
+        path.rename(backup)
+        atomic_write(path, json.dumps(DEFAULT_CONFIG, indent=2))
+        current = copy.deepcopy(DEFAULT_CONFIG)
+
+    # If image_defaults is missing, inherit from video_defaults so privacy stays consistent
+    if 'image_defaults' not in current.get('app_config', {}):
+        video_private = current.get('app_config', {}).get('video_defaults', {}).get('private', True)
+        current.setdefault('app_config', {})['image_defaults'] = {'private': video_private}
+    updated = combine(copy.deepcopy(DEFAULT_CONFIG), current)
+    atomic_write(path, json.dumps(updated, indent=2))
 
 def create_app(init_schedule=False):
     app = Flask(__name__, static_url_path='', static_folder='build', template_folder='build')

@@ -8,65 +8,61 @@ this is the Windows-native path.
 - Python 3.13 (`python` on PATH)
 - Node 22 + **pnpm** 10 (dev tooling standardised on pnpm for this fork)
 
-## Frontend (Vite dev server)
+## Quick start
+
+One-time setup (frontend + backend):
 
 ```powershell
-cd app\client
-pnpm install          # first time; esbuild postinstall is allowed via pnpm-workspace.yaml
-pnpm dev              # -> http://localhost:3000  (alias of `pnpm start`)
-```
+# --- frontend deps (workspace root) ---
+pnpm install          # esbuild postinstall allowed via pnpm-workspace.yaml
 
-Vite proxies `/api`, `/w/`, `/i/` to `http://localhost:3001` (the Flask backend) —
-see `vite.config.js`. So run the backend on 3001.
-
-## Backend (Flask)
-
-`python-ldap` (optional LDAP auth, unused) needs MSVC build tools on Windows and
-will fail. Install everything else:
-
-```powershell
-cd <repo root>
+# --- backend venv ---
+# python-ldap (optional LDAP auth, unused) needs MSVC build tools on Windows and
+# will fail — install everything else:
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-# requirements minus python-ldap:
 (Get-Content app\server\requirements.txt) -notmatch 'python-ldap' | Set-Content .venv-requirements.txt
 pip install -r .venv-requirements.txt
 pip install --no-deps -e app\server      # --no-deps so it doesn't re-pull python-ldap
+deactivate
 ```
 
-Run it (PowerShell — `.env.dev` is bash syntax, set vars manually or use a .ps1):
+Then, from the repo root:
 
 ```powershell
-$env:FLASK_APP        = "app/server/fireshare:create_app()"
-$env:FLASK_DEBUG      = "1"
-$env:ENVIRONMENT      = "dev"
-$env:SECRET_KEY       = "dev-test-key"
-$env:DOMAIN           = ""
-$env:THUMBNAIL_VIDEO_LOCATION = "50"
-$env:DATA_DIRECTORY      = "$PWD\dev_root\dev_data"
-$env:VIDEO_DIRECTORY     = "$PWD\dev_root\dev_videos"
-$env:IMAGE_DIRECTORY     = "$PWD\dev_root\dev_images"
-$env:PROCESSED_DIRECTORY = "$PWD\dev_root\dev_processed"
-$env:ENABLE_TRANSCODING  = "false"
-$env:STEAMGRIDDB_API_KEY = ""
-$env:ADMIN_USERNAME      = "admin"
-$env:ADMIN_PASSWORD      = "admin"
-$env:DEMO_MODE           = "false"
-
-mkdir dev_root\dev_data, dev_root\dev_videos, dev_root\dev_processed, dev_root\dev_images -Force
-python -m flask db upgrade
-python -m flask run --host=127.0.0.1 --port=3001
+pnpm dev:all          # SPA on :3000  +  Flask backend on :3001  (concurrently)
 ```
 
-### Windows `atomic_write` race — FIXED in nuko-build
+or run the two halves separately:
 
-`fireshare/__init__.py` `atomic_write()` used to do a bare `os.replace(tmp, target)`
-for `config.json`, which on Windows throws `PermissionError: [WinError 5] Access is
-denied` when Defender/the indexer briefly holds a handle to the just-closed temp
-file. nuko-build now retries `os.replace` with backoff (10 attempts, ~5.5s max);
-on POSIX the loop runs exactly once. If you still hit it, exclude the repo dir from
-Windows Defender real-time scanning, or run the backend under WSL.
+```powershell
+pnpm dev              # SPA only  -> http://localhost:3000  (alias: pnpm start)
+pnpm dev:server       # Flask only -> http://127.0.0.1:3001  (scripts/dev-server.ps1)
+```
+
+Vite proxies `/api`, `/w/`, `/i/` to `:3001` (`vite.config.js`). `port: 3000` is
+`strictPort` — if it's taken (usually an orphaned dev server) `pnpm dev` fails loudly
+instead of silently moving to another port and breaking the proxy. Kill stragglers:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+  Where-Object { $_.CommandLine -match 'fireshare|--filter fireshare' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
+
+`scripts/dev-server.ps1` reads `.env.dev` (bash `export` syntax), translates it to
+PowerShell env vars, forces `ENABLE_TRANSCODING=false` (NVENC ffmpeg only exists in
+the Docker image), runs `flask db upgrade`, then `flask run`.
+
+### Windows `config.json` WinError 5 — FIXED in nuko-build
+
+`update_config()` in `fireshare/__init__.py` called `atomic_write(path, ...)` while
+still inside `with open(path) as configfile:` — an open read handle. POSIX allows
+`rename` over an open file; **Windows `os.replace` does not** → `PermissionError:
+[WinError 5]` on every startup, no retry helps. nuko-build reads+closes the file
+first, then writes. `atomic_write` also keeps a short retry to absorb a transient
+AV/indexer race on the *temp* file.
 
 Frontend dev doesn't need the backend for pure UI/styling work — Vite serves the
 SPA; API calls just 502 until the backend is up.

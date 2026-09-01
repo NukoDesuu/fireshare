@@ -5,9 +5,14 @@
   "description": "nuko-build fork — root dev-runner. The real client manifest is app/client/package.json.",
   "scripts": {
     "dev": "pnpm --filter fireshare dev",
+    "dev:server": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-server.ps1",
+    "dev:all": "concurrently -k -n spa,api -c cyan,green \"pnpm dev\" \"pnpm dev:server\"",
     "start": "pnpm --filter fireshare start",
     "build": "pnpm --filter fireshare build",
     "preview": "pnpm --filter fireshare preview",
     "install:client": "pnpm --filter fireshare install"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.5"
   }
 }

@@ -18,6 +18,9 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 3000,
+    // nuko-build: fail loudly if 3000 is taken (usually an orphaned dev server)
+    // instead of silently wandering to another port and breaking the API proxy.
+    strictPort: true,
     proxy: {
       '/api': 'http://localhost:3001',
       '^/w/': 'http://localhost:3001',
