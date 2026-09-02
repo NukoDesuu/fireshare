@@ -18,7 +18,6 @@ const MediaGroupHeader = ({ group, topOffset = 0 }) => {
             display: 'flex',
             alignItems: 'center',
             gap: 2,
-            mt: 4,
             mb: 1.5,
             px: { xs: 1.5, sm: 0 },
           }}
