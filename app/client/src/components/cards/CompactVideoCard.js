@@ -16,6 +16,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import { CopyToClipboard } from 'react-copy-to-clipboard'
 import { getPublicWatchUrl, toHHMMSS, getVideoUrl, getSetting, getPosterUrl, getGameAssetUrl } from '../../common/utils'
 import { GameService, VideoService, ConfigService } from '../../services'
+import AttributeBadges from '../ui/AttributeBadges'
 import UpdateDetailsModal from '../modal/UpdateDetailsModal'
 import DeleteVideoModal from '../modal/DeleteVideoModal'
 import MoveVideoModal from '../modal/MoveVideoModal'
@@ -37,6 +38,7 @@ const CompactVideoCard = ({
   onRemoveFromView,
   removeOnMove = false,
   showTypeIndicator = false,
+  attributeBadges = null,
 }) => {
   const [intVideo, setIntVideo] = React.useState(video)
   const [hover, setHover] = React.useState(false)
@@ -966,6 +968,9 @@ const CompactVideoCard = ({
                 </Typography>
               </Box>
             )}
+
+            {/* Attribute badges */}
+            <AttributeBadges badges={attributeBadges} max={5} />
 
             {/* Recorded date */}
             {video.recorded_at && (

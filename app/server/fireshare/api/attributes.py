@@ -162,6 +162,13 @@ def create_attribute_field():
     if parent_key and parent_key != 'game' and not AttributeField.query.filter_by(key=parent_key).first():
         return Response(status=400, response='parent_key must be "game", an existing field key, or null.')
 
+    # new fields go to the end unless a sort_order is given
+    if data.get('sort_order') is not None:
+        sort_order = int(data['sort_order'])
+    else:
+        last = db.session.query(db.func.max(AttributeField.sort_order)).scalar()
+        sort_order = (last or 0) + 1
+
     field = AttributeField(
         key=key,
         label=label,
@@ -169,7 +176,8 @@ def create_attribute_field():
         parent_key=parent_key,
         rating_max=int(data['rating_max']) if data.get('rating_max') else (5 if ftype == 'rating' else None),
         multi=bool(data.get('multi', True)),
-        sort_order=int(data.get('sort_order', 0)),
+        icon=(data.get('icon') or '').strip()[:16] or None,
+        sort_order=sort_order,
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow(),
     )
@@ -198,11 +206,30 @@ def update_attribute_field(key):
         field.rating_max = int(data['rating_max']) if data['rating_max'] else 5
     if 'multi' in data:
         field.multi = bool(data['multi'])
+    if 'icon' in data:
+        field.icon = (data['icon'] or '').strip()[:16] or None
     if 'sort_order' in data:
         field.sort_order = int(data['sort_order'])
     field.updated_at = datetime.utcnow()
     db.session.commit()
     return jsonify(field.json())
+
+
+@api.route('/api/attribute-fields/reorder', methods=["POST"])
+@login_required
+def reorder_attribute_fields():
+    """Body: { keys: [field_key, ...] } — assigns sort_order by list position."""
+    data = request.json or {}
+    keys = data.get('keys') or []
+    if not isinstance(keys, list) or not keys:
+        return Response(status=400, response='keys (non-empty list) is required.')
+    fields = {f.key: f for f in AttributeField.query.filter(AttributeField.key.in_(keys)).all()}
+    for i, k in enumerate(keys):
+        if k in fields:
+            fields[k].sort_order = i
+    db.session.commit()
+    return jsonify([f.json() for f in
+                    AttributeField.query.order_by(AttributeField.sort_order, AttributeField.label).all()])
 
 
 @api.route('/api/attribute-fields/<key>', methods=["DELETE"])
@@ -438,6 +465,276 @@ def attributes_overview():
         )
         out.append(j)
     return jsonify(out)
+
+
+# ── Browse-by-value (the Attributes page acts as a feed) ────────────────────
+
+def _media_rows_by_id(media_type, ids):
+    """{media_id: media json (+ media_type)} for the given ids of one type."""
+    if not ids:
+        return {}
+    model = _MEDIA_MODEL[media_type]
+    id_col = _MEDIA_ID_COL[media_type]
+    rows = model.query.filter(getattr(model, id_col).in_(ids)).all()
+    out = {}
+    for r in rows:
+        j = r.json()
+        j['media_type'] = media_type
+        out[getattr(r, id_col)] = j
+    return out
+
+
+def _bucket_ranges(vmin, vmax, n=6):
+    """n contiguous [lo, hi) buckets spanning [vmin, vmax]; last one is inclusive.
+    Collapses to a single bucket when the spread is tiny."""
+    if vmax <= vmin:
+        return [(vmin, vmax)]
+    span = vmax - vmin
+    # nice-ish step
+    raw = span / n
+    step = raw
+    if raw >= 1:
+        step = float(round(raw))
+        if step <= 0:
+            step = 1.0
+    ranges = []
+    lo = vmin
+    while lo < vmax - 1e-9:
+        hi = min(lo + step, vmax)
+        ranges.append((lo, hi))
+        lo = hi
+    return ranges or [(vmin, vmax)]
+
+
+def _fmt_num(x):
+    return str(int(x)) if abs(x - round(x)) < 1e-9 else f'{x:.2f}'
+
+
+@api.route('/api/attributes/<key>/browse', methods=["GET"])
+@login_required
+def browse_attribute(key):
+    """Groups every media item that has a value for this field.
+
+    - enum   -> one group per option
+    - rating -> one group per whole-star value present
+    - number -> statistical range buckets ("0 – 10", "10 – 20", ...)
+    - text   -> one group per distinct value
+
+    Query: media_type = 'all' | 'video' | 'image'  (default 'all')
+           per_group  = cap on items returned per group (default 24, max 120)
+    """
+    field = AttributeField.query.filter_by(key=key).first()
+    if not field:
+        return Response(status=404)
+
+    mt = request.args.get('media_type', 'all')
+    types = ['video', 'image'] if mt == 'all' else [mt]
+    if any(t not in _MEDIA_MODEL for t in types):
+        return Response(status=400, response='media_type must be "video", "image", or "all".')
+    try:
+        per_group = min(max(int(request.args.get('per_group', 24)), 1), 120)
+    except (TypeError, ValueError):
+        per_group = 24
+
+    groups = []
+
+    if field.type == 'enum':
+        # gather (option_id -> {media_type -> [ids]})
+        rows = MediaAttributeOption.query.filter(
+            MediaAttributeOption.field_key == key,
+            MediaAttributeOption.media_type.in_(types),
+        ).all()
+        by_opt = {}
+        for r in rows:
+            by_opt.setdefault(r.option_id, []).append((r.media_type, r.media_id))
+        opts = {o.id: o for o in AttributeOption.query.filter_by(field_key=key).all()}
+        for oid, pairs in by_opt.items():
+            opt = opts.get(oid)
+            if not opt:
+                continue
+            groups.append({
+                "key": f'opt:{oid}',
+                "label": opt.value,
+                "option_id": oid,
+                "pairs": pairs,
+            })
+        groups.sort(key=lambda g: (-len(g['pairs']), g['label'].lower()))
+
+    else:
+        rows = MediaAttribute.query.filter(
+            MediaAttribute.field_key == key,
+            MediaAttribute.media_type.in_(types),
+        ).all()
+
+        if field.type == 'text':
+            by_val = {}
+            for r in rows:
+                v = (r.value_text or '').strip()
+                if not v:
+                    continue
+                by_val.setdefault(v, []).append((r.media_type, r.media_id))
+            for v, pairs in by_val.items():
+                groups.append({"key": f'txt:{v}', "label": v, "pairs": pairs})
+            groups.sort(key=lambda g: (-len(g['pairs']), g['label'].lower()))
+
+        else:  # number / rating
+            nums = [(r.value_number, r.media_type, r.media_id)
+                    for r in rows if r.value_number is not None]
+            if nums:
+                if field.type == 'rating':
+                    by_star = {}
+                    for val, t, mid in nums:
+                        star = int(round(val))
+                        by_star.setdefault(star, []).append((t, mid))
+                    for star in sorted(by_star, reverse=True):
+                        groups.append({
+                            "key": f'star:{star}',
+                            "label": f'{star}★',
+                            "pairs": by_star[star],
+                        })
+                else:
+                    vmin = min(v for v, _, _ in nums)
+                    vmax = max(v for v, _, _ in nums)
+                    ranges = _bucket_ranges(vmin, vmax)
+                    for lo, hi in ranges:
+                        is_last = (hi == vmax)
+                        pairs = [
+                            (t, mid) for v, t, mid in nums
+                            if (lo <= v <= hi if is_last else lo <= v < hi)
+                        ]
+                        if not pairs:
+                            continue
+                        label = f'{_fmt_num(lo)} – {_fmt_num(hi)}'
+                        groups.append({"key": f'rng:{lo}:{hi}', "label": label, "pairs": pairs})
+
+    # hydrate media json per group (capped), collecting a total per group
+    wanted = {t: set() for t in types}
+    for g in groups:
+        for t, mid in g['pairs'][:per_group]:
+            wanted[t].add(mid)
+    hydrated = {t: _media_rows_by_id(t, wanted[t]) for t in types}
+
+    out_groups = []
+    for g in groups:
+        items = []
+        for t, mid in g['pairs'][:per_group]:
+            j = hydrated[t].get(mid)
+            if j:
+                items.append(j)
+        out_groups.append({
+            "key": g['key'],
+            "label": g['label'],
+            "count": len(g['pairs']),
+            "items": items,
+        })
+
+    return jsonify({"field": field.json(), "groups": out_groups})
+
+
+# ── Compact per-clip attribute badges ──────────────────────────────────────
+
+def _abbr_number(x):
+    """1234 -> '1.23k', 2500000 -> '2.5m'. Whole small numbers stay plain."""
+    try:
+        n = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    for div, suf in ((1e9, 'b'), (1e6, 'm'), (1e3, 'k')):
+        if abs(n) >= div:
+            v = n / div
+            return (f'{v:.2f}'.rstrip('0').rstrip('.')) + suf
+    if abs(n - round(n)) < 1e-9:
+        return str(int(round(n)))
+    return f'{n:.2f}'.rstrip('0').rstrip('.')
+
+
+def _badges_for(media_type, media_ids, fields_by_key, order_keys, limit):
+    """{media_id: [ {key,label,icon,type,display}, ... up to `limit` ]}"""
+    out = {mid: [] for mid in media_ids}
+    if not media_ids:
+        return out
+
+    # non-enum values
+    rows = MediaAttribute.query.filter(
+        MediaAttribute.media_type == media_type,
+        MediaAttribute.media_id.in_(media_ids),
+    ).all()
+    scalar = {}  # media_id -> {field_key -> display}
+    for r in rows:
+        f = fields_by_key.get(r.field_key)
+        if not f:
+            continue
+        if r.value_text is not None and r.value_text != '':
+            disp = r.value_text
+        elif r.value_number is not None:
+            if f.type == 'rating':
+                disp = f'{_abbr_number(r.value_number)}/{f.rating_max or 5}'
+            else:
+                disp = _abbr_number(r.value_number)
+        else:
+            continue
+        scalar.setdefault(r.media_id, {})[r.field_key] = disp
+
+    # enum values (join the option text, comma-separated, capped)
+    opt_rows = MediaAttributeOption.query.filter(
+        MediaAttributeOption.media_type == media_type,
+        MediaAttributeOption.media_id.in_(media_ids),
+    ).all()
+    enum_vals = {}  # media_id -> {field_key -> [values]}
+    for r in opt_rows:
+        if not r.option:
+            continue
+        enum_vals.setdefault(r.media_id, {}).setdefault(r.field_key, []).append(r.option.value)
+
+    for mid in media_ids:
+        picked = []
+        for key in order_keys:
+            f = fields_by_key.get(key)
+            if not f:
+                continue
+            disp = None
+            if f.type == 'enum':
+                vals = (enum_vals.get(mid) or {}).get(key)
+                if vals:
+                    disp = ', '.join(vals[:2]) + ('…' if len(vals) > 2 else '')
+            else:
+                disp = (scalar.get(mid) or {}).get(key)
+            if disp is None:
+                continue
+            picked.append({
+                "key": f.key,
+                "label": f.label,
+                "icon": f.icon,
+                "type": f.type,
+                "display": disp,
+            })
+            if len(picked) >= limit:
+                break
+        out[mid] = picked
+    return out
+
+
+@api.route('/api/media/<media_type>/attribute-badges', methods=["POST"])
+def media_attribute_badges(media_type):
+    """Body: { ids: [...], limit: int (default 5) }
+    Returns { <id>: [{key,label,icon,type,display}, ...] } — the first `limit`
+    attribute values (in field sort order) set on each item, formatted compactly
+    for display on a clip card."""
+    if media_type not in _MEDIA_MODEL:
+        return Response(status=404)
+    data = request.json or {}
+    ids = [str(i) for i in (data.get('ids') or [])]
+    if not ids:
+        return jsonify({})
+    try:
+        limit = min(max(int(data.get('limit', 5)), 1), 10)
+    except (TypeError, ValueError):
+        limit = 5
+
+    fields = AttributeField.query.order_by(AttributeField.sort_order, AttributeField.label).all()
+    fields_by_key = {f.key: f for f in fields}
+    order_keys = [f.key for f in fields]
+    return jsonify(_badges_for(media_type, ids, fields_by_key, order_keys, limit))
 
 
 # ── Values on one media item ─────────────────────────────────────────────────

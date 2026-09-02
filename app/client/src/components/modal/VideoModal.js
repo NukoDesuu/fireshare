@@ -43,6 +43,7 @@ import {
 } from '../../common/utils'
 import { ConfigService, VideoService, GameService, TagService, AttributeService } from '../../services'
 import AttributesEditor from './AttributesEditor'
+import AttributesDisplay from './AttributesDisplay'
 import SnackbarAlert from '../alert/SnackbarAlert'
 import VideoJSPlayer from '../player/VideoJSPlayer'
 import GameSearch from '../game/GameSearch'
@@ -1114,6 +1115,11 @@ const VideoModal = ({
                           </Typography>
                         )}
                       </Box>
+                    )}
+
+                    {/* Attributes (read-only, expanded view) */}
+                    {!editMode && (
+                      <AttributesDisplay gameKey={selectedGame?.key} values={attrValues} />
                     )}
 
                     {/* Game search (edit mode only) */}

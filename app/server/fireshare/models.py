@@ -581,6 +581,7 @@ class AttributeField(db.Model):
     parent_key  = db.Column(db.String(32), nullable=True)    # 'game' | field key | None
     rating_max  = db.Column(db.Integer, nullable=True)       # for type='rating'
     multi       = db.Column(db.Boolean, nullable=False, default=True, server_default='1')  # enum multi-select
+    icon        = db.Column(db.String(16), nullable=True)    # emoji / short symbol
     sort_order  = db.Column(db.Integer, nullable=False, default=0)
     created_at  = db.Column(db.DateTime())
     updated_at  = db.Column(db.DateTime())
@@ -594,6 +595,7 @@ class AttributeField(db.Model):
             "parent_key": self.parent_key,
             "rating_max": self.rating_max,
             "multi": bool(self.multi),
+            "icon": self.icon,
             "sort_order": self.sort_order,
         }
 

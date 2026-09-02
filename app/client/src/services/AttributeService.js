@@ -11,6 +11,9 @@ const service = {
   updateField(key, data) {
     return Api().put(`/api/attribute-fields/${key}`, data)
   },
+  reorderFields(keys) {
+    return Api().post('/api/attribute-fields/reorder', { keys })
+  },
   deleteField(key) {
     return Api().delete(`/api/attribute-fields/${key}`)
   },
@@ -47,6 +50,18 @@ const service = {
   // Overview
   getOverview() {
     return Api().get('/api/attributes/overview')
+  },
+
+  // Browse-by-value — groups every media item by its value for one field
+  browseField(key, { mediaType = 'all', perGroup } = {}) {
+    return Api().get(`/api/attributes/${key}/browse`, {
+      params: { media_type: mediaType, ...(perGroup ? { per_group: perGroup } : {}) },
+    })
+  },
+
+  // Compact per-clip badges — { id: [{key,label,icon,type,display}] }
+  attributeBadges(mediaType, ids, limit = 5) {
+    return Api().post(`/api/media/${mediaType}/attribute-badges`, { ids, limit })
   },
 
   // Values on media

@@ -11,6 +11,7 @@ import { ImageService } from '../../services'
 import DeleteImageModal from '../modal/DeleteImageModal'
 import CheckIcon from '@mui/icons-material/Check'
 import TagChip from '../ui/TagChip'
+import AttributeBadges from '../ui/AttributeBadges'
 
 const IMAGE_VERSION = Date.now()
 
@@ -23,6 +24,7 @@ const MasonryImageCard = ({
   editMode = false,
   selected = false,
   onSelect,
+  attributeBadges = null,
 }) => {
   const [hover, setHover] = React.useState(false)
   const [thumbnailHover, setThumbnailHover] = React.useState(false)
@@ -347,6 +349,7 @@ const MasonryImageCard = ({
               ))}
             </Box>
           )}
+          <AttributeBadges badges={attributeBadges} max={5} />
         </Box>
 
         {/* Selection overlay */}

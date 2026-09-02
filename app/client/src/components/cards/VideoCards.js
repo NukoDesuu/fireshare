@@ -5,7 +5,7 @@ import SnackbarAlert from '../alert/SnackbarAlert'
 import VideoModal from '../modal/VideoModal'
 import SensorsIcon from '@mui/icons-material/Sensors'
 import OndemandVideoIcon from '@mui/icons-material/OndemandVideo'
-import { VideoService } from '../../services'
+import { VideoService, AttributeService } from '../../services'
 import CompactVideoCard from './CompactVideoCard'
 import MediaGroupHeader from '../ui/MediaGroupHeader'
 import TimelineGroupSection from '../ui/TimelineGroupSection'
@@ -32,12 +32,36 @@ const VideoCards = ({
     open: false,
   })
   const [visibleCount, setVisibleCount] = React.useState(PAGE_SIZE)
+  const [badges, setBadges] = React.useState({})
   const sentinelRef = React.useRef()
 
   React.useEffect(() => {
     setVideos(videos || [])
     setVisibleCount(PAGE_SIZE)
   }, [videos])
+
+  // Batch-load compact attribute badges for the videos currently in view.
+  React.useEffect(() => {
+    const ids = (vids || [])
+      .slice(0, layout ? undefined : visibleCount)
+      .map((v) => v.video_id)
+      .filter((id) => id && !(id in badges))
+    if (ids.length === 0) return
+    let cancelled = false
+    AttributeService.attributeBadges('video', ids, 5)
+      .then((res) => {
+        if (cancelled) return
+        const next = { ...res.data }
+        ids.forEach((id) => {
+          if (!(id in next)) next[id] = []
+        })
+        setBadges((prev) => ({ ...prev, ...next }))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [vids, visibleCount, layout]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openVideo = (id) => {
     setVideoModal({
@@ -198,6 +222,7 @@ const VideoCards = ({
                   onSelect={onVideoSelect}
                   onRemoveFromView={handleDelete}
                   removeOnMove={removeOnMove}
+                  attributeBadges={badges[v.video_id]}
                 />
               </motion.div>
             )

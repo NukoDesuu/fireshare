@@ -30,6 +30,7 @@ import CustomGameDialog from '../game/CustomGameDialog'
 import TagChip from '../ui/TagChip'
 import DateField from './DateField'
 import AttributesEditor from './AttributesEditor'
+import AttributesDisplay from './AttributesDisplay'
 
 const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onNext, onPrev }) => {
   const theme = useTheme()
@@ -687,12 +688,14 @@ const EditImageModal = ({ open, onClose, image, alertHandler, authenticated, onN
             )}
 
             {/* Attributes */}
-            {authenticated && (
+            {authenticated ? (
               <AttributesEditor
                 gameKey={selectedGame?.key}
                 values={attrValues}
                 onChange={handleAttrChange}
               />
+            ) : (
+              <AttributesDisplay gameKey={selectedGame?.key} values={attrValues} />
             )}
 
             {/* Tags */}

@@ -7,8 +7,12 @@ import {
   Rating,
   Chip,
   Tooltip,
+  Button,
+  IconButton,
 } from '@mui/material'
 import LockIcon from '@mui/icons-material/Lock'
+import AddIcon from '@mui/icons-material/Add'
+import CloseIcon from '@mui/icons-material/Close'
 import { AttributeService } from '../../services'
 import { labelSx, inputSx } from '../../common/modalStyles'
 
@@ -19,6 +23,10 @@ import { labelSx, inputSx } from '../../common/modalStyles'
  *
  * Each edit calls onChange(fieldKey, value) immediately; the caller decides
  * whether to save per-field (single item) or stage-and-batch (bulk dialog).
+ *
+ * Text / number / rating fields stay collapsed behind an "+ Add <label>"
+ * affordance until they hold a value, so an unset field doesn't sit there as
+ * an empty input. Enum fields use a search / dropdown picker.
  *
  * Props:
  *   gameKey     - the linked game's key, or null/undefined if unlinked
@@ -31,7 +39,8 @@ import { labelSx, inputSx } from '../../common/modalStyles'
 const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) => {
   const [fields, setFields] = React.useState([])
   const [loading, setLoading] = React.useState(true)
-  const [newOptionInput, setNewOptionInput] = React.useState({})
+  // fields the user has explicitly revealed this session (non-enum, still empty)
+  const [revealed, setRevealed] = React.useState({})
 
   const load = React.useCallback(() => {
     setLoading(true)
@@ -41,7 +50,27 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
           data: (res.data || []).filter((f) => !f.parent_key || f.parent_key !== 'game'),
         }))
     req
-      .then((res) => setFields(res.data || []))
+      .then(async (res) => {
+        const list = res.data || []
+        // getGameAttributes already attaches `options`; the plain field list
+        // (unlinked / global fields) does not — fetch them for each enum so the
+        // picker has choices and can render the saved chip.
+        const needOptions = list.filter((f) => f.type === 'enum' && !f.options)
+        if (needOptions.length) {
+          const fetched = await Promise.all(
+            needOptions.map((f) =>
+              AttributeService.getFieldOptions(f.key)
+                .then((r) => [f.key, r.data || []])
+                .catch(() => [f.key, []]),
+            ),
+          )
+          const byKey = Object.fromEntries(fetched)
+          list.forEach((f) => {
+            if (f.key in byKey) f.options = byKey[f.key]
+          })
+        }
+        setFields(list)
+      })
       .catch(() => setFields([]))
       .finally(() => setLoading(false))
   }, [gameKey])
@@ -59,6 +88,32 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
     return v.map((o) => (o && typeof o === 'object' ? o.id : o))
   }
 
+  // Options to render in an enum picker: the field's own list, plus any option
+  // objects that arrived via `values` (server shape) but aren't in that list
+  // yet — so a saved chip shows even before/without the option fetch.
+  const optionsForField = (field) => {
+    const own = field.options || []
+    const v = values[field.key]
+    if (!Array.isArray(v)) return own
+    const known = new Set(own.map((o) => o.id))
+    const extra = v.filter((o) => o && typeof o === 'object' && !known.has(o.id))
+    return extra.length ? [...own, ...extra] : own
+  }
+
+  const hasValue = (field) => {
+    const v = values[field.key]
+    if (field.type === 'enum') return optionIdsFor(field.key).length > 0
+    if (field.type === 'rating') return Number(v) > 0
+    if (field.type === 'number') return v !== null && v !== undefined && v !== ''
+    return typeof v === 'string' && v.trim() !== ''
+  }
+
+  const reveal = (key) => setRevealed((r) => ({ ...r, [key]: true }))
+  const collapse = (key, field) => {
+    setRevealed((r) => ({ ...r, [key]: false }))
+    onChange(field.key, null)
+  }
+
   const handleAddOption = async (field, value) => {
     const trimmed = (value || '').trim()
     if (!trimmed) return
@@ -72,7 +127,6 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
       )
       const current = optionIdsFor(field.key)
       onChange(field.key, [...current, opt.id])
-      setNewOptionInput((prev) => ({ ...prev, [field.key]: '' }))
     } catch (err) {
       console.error('Failed to add option:', err)
     }
@@ -91,102 +145,187 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {fields.map((field) => {
         const locked = field.parent_key === 'game' && !gameKey
+        const isEnum = field.type === 'enum'
+        const showInput = isEnum || locked || hasValue(field) || revealed[field.key]
+
         return (
           <Box key={field.key}>
-            <Typography sx={{ ...labelSx, display: 'flex', alignItems: 'center', gap: 0.5 }}>
-              {field.label}
-              {field.unit && <Box component="span" sx={{ textTransform: 'none', opacity: 0.6 }}>({field.unit})</Box>}
-              {locked && (
-                <Tooltip title="Link a game first">
-                  <LockIcon sx={{ fontSize: 12, opacity: 0.5 }} />
-                </Tooltip>
-              )}
-            </Typography>
-
-            {field.type === 'text' && (
-              <TextField
-                fullWidth
+            {!showInput ? (
+              <Button
                 size="small"
-                value={values[field.key] || ''}
-                onChange={(e) => onChange(field.key, e.target.value)}
-                disabled={disabled || locked}
-                sx={inputSx}
-              />
-            )}
-
-            {field.type === 'number' && (
-              <TextField
-                fullWidth
-                size="small"
-                type="number"
-                value={values[field.key] ?? ''}
-                onChange={(e) => onChange(field.key, e.target.value === '' ? null : Number(e.target.value))}
-                disabled={disabled || locked}
-                sx={inputSx}
-              />
-            )}
-
-            {field.type === 'rating' && (
-              <Rating
-                value={values[field.key] ?? 0}
-                max={field.rating_max || 5}
-                onChange={(_, v) => onChange(field.key, v)}
-                disabled={disabled || locked}
-                sx={{ color: '#f5a623' }}
-              />
-            )}
-
-            {field.type === 'enum' && !locked && (
-              <Autocomplete
-                multiple={field.multi}
-                freeSolo
-                size="small"
-                options={field.options || []}
-                getOptionLabel={(o) => (typeof o === 'string' ? o : o.value)}
-                value={
-                  field.multi
-                    ? (field.options || []).filter((o) => optionIdsFor(field.key).includes(o.id))
-                    : (field.options || []).find((o) => optionIdsFor(field.key).includes(o.id)) || null
-                }
-                onChange={(_, val) => {
-                  if (field.multi) {
-                    const picked = (val || []).filter((v) => typeof v !== 'string')
-                    const created = (val || []).filter((v) => typeof v === 'string')
-                    onChange(field.key, picked.map((o) => o.id))
-                    created.forEach((name) => handleAddOption(field, name))
-                  } else {
-                    if (typeof val === 'string') {
-                      handleAddOption(field, val)
-                    } else {
-                      onChange(field.key, val ? [val.id] : [])
-                    }
-                  }
-                }}
+                startIcon={<AddIcon sx={{ fontSize: 16 }} />}
+                onClick={() => reveal(field.key)}
                 disabled={disabled}
-                renderTags={(tagValues, getTagProps) =>
-                  tagValues.map((opt, idx) => (
-                    <Chip
-                      {...getTagProps({ index: idx })}
-                      key={opt.id}
-                      label={opt.value}
+                sx={{
+                  color: '#FFFFFF88',
+                  textTransform: 'none',
+                  fontSize: 13,
+                  px: 1,
+                  justifyContent: 'flex-start',
+                  '&:hover': { color: 'white', bgcolor: '#FFFFFF0D' },
+                }}
+              >
+                {field.label}
+                {field.unit ? ` (${field.unit})` : ''}
+              </Button>
+            ) : (
+              <>
+                <Typography sx={{ ...labelSx, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                  {field.label}
+                  {field.unit && (
+                    <Box component="span" sx={{ textTransform: 'none', opacity: 0.6 }}>
+                      ({field.unit})
+                    </Box>
+                  )}
+                  {locked && (
+                    <Tooltip title="Link a game first">
+                      <LockIcon sx={{ fontSize: 12, opacity: 0.5 }} />
+                    </Tooltip>
+                  )}
+                  {!isEnum && !locked && !hasValue(field) && (
+                    <IconButton
                       size="small"
-                      sx={{ bgcolor: '#FFFFFF14', color: 'white' }}
-                    />
-                  ))
-                }
-                renderInput={(params) => (
+                      onClick={() => collapse(field.key, field)}
+                      sx={{ ml: 'auto', p: 0.25, color: '#FFFFFF55', '&:hover': { color: 'white' } }}
+                    >
+                      <CloseIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                  )}
+                </Typography>
+
+                {field.type === 'text' && (
                   <TextField
-                    {...params}
+                    fullWidth
                     size="small"
-                    placeholder={field.multi ? 'Select or type to add…' : 'Select…'}
+                    autoFocus={Boolean(revealed[field.key])}
+                    value={values[field.key] || ''}
+                    onChange={(e) => onChange(field.key, e.target.value)}
+                    disabled={disabled || locked}
                     sx={inputSx}
                   />
                 )}
-              />
-            )}
 
-            {field.type === 'enum' && locked && (
-              <TextField fullWidth size="small" disabled placeholder="Link a game first" sx={inputSx} />
+                {field.type === 'number' && (
+                  <TextField
+                    fullWidth
+                    size="small"
+                    type="number"
+                    autoFocus={Boolean(revealed[field.key])}
+                    value={values[field.key] ?? ''}
+                    onChange={(e) =>
+                      onChange(field.key, e.target.value === '' ? null : Number(e.target.value))
+                    }
+                    disabled={disabled || locked}
+                    sx={inputSx}
+                  />
+                )}
+
+                {field.type === 'rating' && (
+                  <Rating
+                    value={values[field.key] ?? 0}
+                    max={field.rating_max || 5}
+                    onChange={(_, v) => onChange(field.key, v)}
+                    disabled={disabled || locked}
+                    sx={{ color: '#f5a623' }}
+                  />
+                )}
+
+                {isEnum && !locked && (() => {
+                  const enumOptions = optionsForField(field)
+                  return (
+                  <Autocomplete
+                    multiple={field.multi}
+                    freeSolo
+                    size="small"
+                    options={enumOptions}
+                    getOptionLabel={(o) => (typeof o === 'string' ? o : o.value)}
+                    filterOptions={(opts, params) => {
+                      const filtered = opts.filter((o) =>
+                        (typeof o === 'string' ? o : o.value)
+                          .toLowerCase()
+                          .includes(params.inputValue.toLowerCase()),
+                      )
+                      const q = params.inputValue.trim()
+                      if (
+                        q &&
+                        !opts.some(
+                          (o) => (typeof o === 'string' ? o : o.value).toLowerCase() === q.toLowerCase(),
+                        )
+                      ) {
+                        filtered.push({ __add: true, value: q })
+                      }
+                      return filtered
+                    }}
+                    renderOption={(props, option) =>
+                      option.__add ? (
+                        <li {...props} key="__add">
+                          <AddIcon sx={{ fontSize: 16, mr: 1, opacity: 0.7 }} />
+                          Add “{option.value}”
+                        </li>
+                      ) : (
+                        <li {...props} key={option.id}>
+                          {option.value}
+                        </li>
+                      )
+                    }
+                    value={
+                      field.multi
+                        ? enumOptions.filter((o) => optionIdsFor(field.key).includes(o.id))
+                        : enumOptions.find((o) => optionIdsFor(field.key).includes(o.id)) || null
+                    }
+                    onChange={(_, val) => {
+                      if (field.multi) {
+                        const picked = (val || []).filter((v) => typeof v !== 'string' && !v.__add)
+                        const created = (val || []).filter((v) => typeof v === 'string' || v.__add)
+                        onChange(
+                          field.key,
+                          picked.map((o) => o.id),
+                        )
+                        created.forEach((c) => handleAddOption(field, typeof c === 'string' ? c : c.value))
+                      } else {
+                        if (typeof val === 'string') {
+                          handleAddOption(field, val)
+                        } else if (val && val.__add) {
+                          handleAddOption(field, val.value)
+                        } else {
+                          onChange(field.key, val ? [val.id] : [])
+                        }
+                      }
+                    }}
+                    disabled={disabled}
+                    renderTags={(tagValues, getTagProps) =>
+                      tagValues.map((opt, idx) => (
+                        <Chip
+                          {...getTagProps({ index: idx })}
+                          key={opt.id}
+                          label={opt.value}
+                          size="small"
+                          sx={{ bgcolor: '#FFFFFF14', color: 'white' }}
+                        />
+                      ))
+                    }
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        size="small"
+                        placeholder={field.multi ? 'Search or add…' : 'Search…'}
+                        sx={inputSx}
+                      />
+                    )}
+                  />
+                  )
+                })()}
+
+                {isEnum && locked && (
+                  <TextField
+                    fullWidth
+                    size="small"
+                    disabled
+                    placeholder="Link a game first"
+                    sx={inputSx}
+                  />
+                )}
+              </>
             )}
           </Box>
         )

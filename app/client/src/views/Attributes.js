@@ -15,6 +15,8 @@ import {
   FormControlLabel,
   Checkbox,
   Chip,
+  CircularProgress,
+  Collapse,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
@@ -23,8 +25,14 @@ import TextFieldsIcon from '@mui/icons-material/TextFields'
 import TagIcon from '@mui/icons-material/Sell'
 import NumbersIcon from '@mui/icons-material/Numbers'
 import StarIcon from '@mui/icons-material/Star'
+import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp'
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import GridViewIcon from '@mui/icons-material/GridView'
 import { AttributeService } from '../services'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
+import VideoCards from '../components/cards/VideoCards'
+import ImageCards from '../components/cards/ImageCards'
 import { labelSx, inputSx, dialogPaperSx, dialogTitleSx } from '../common/modalStyles'
 
 const TYPE_META = {
@@ -34,7 +42,83 @@ const TYPE_META = {
   rating: { label: 'Rating', icon: <StarIcon fontSize="small" />, color: '#f5a623' },
 }
 
-const emptyForm = { key: '', label: '', type: 'text', parent_key: '', rating_max: 5, multi: true }
+const emptyForm = { key: '', label: '', type: 'text', parent_key: '', rating_max: 5, multi: true, icon: '' }
+
+// ── Browse-by-value section for one field ──────────────────────────────────
+
+const FieldBrowse = ({ fieldKey, authenticated }) => {
+  const [data, setData] = React.useState(null)
+  const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState(false)
+
+  React.useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(false)
+    AttributeService.browseField(fieldKey, { mediaType: 'all', perGroup: 24 })
+      .then((res) => {
+        if (!cancelled) setData(res.data || null)
+      })
+      .catch(() => {
+        if (!cancelled) setError(true)
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [fieldKey])
+
+  if (loading) {
+    return (
+      <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+        <CircularProgress size={26} sx={{ color: '#FFFFFF44' }} />
+      </Box>
+    )
+  }
+  if (error) {
+    return (
+      <Typography sx={{ color: '#FF6B6B', fontSize: 13, py: 2 }}>Failed to load groups.</Typography>
+    )
+  }
+  const groups = data?.groups || []
+  if (groups.length === 0) {
+    return (
+      <Typography sx={{ color: '#FFFFFF55', fontSize: 13, py: 2 }}>
+        No clips have a value for this field yet.
+      </Typography>
+    )
+  }
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, pt: 1 }}>
+      {groups.map((g) => {
+        const videos = (g.items || []).filter((i) => i.media_type === 'video')
+        const images = (g.items || []).filter((i) => i.media_type === 'image')
+        return (
+          <Box key={g.key}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, mb: 1 }}>
+              <Typography sx={{ fontWeight: 800, fontSize: 15, color: 'white' }}>{g.label}</Typography>
+              <Typography sx={{ fontSize: 12, color: '#FFFFFF66' }}>
+                ({g.count})
+                {g.count > (g.items || []).length ? ` · showing ${(g.items || []).length}` : ''}
+              </Typography>
+            </Box>
+            {videos.length > 0 && (
+              <VideoCards videos={videos} authenticated={authenticated} size={220} feedView />
+            )}
+            {images.length > 0 && (
+              <Box sx={{ mt: videos.length > 0 ? 2 : 0 }}>
+                <ImageCards images={images} authenticated={authenticated} size={220} feedView />
+              </Box>
+            )}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+}
 
 const Attributes = ({ authenticated, searchText }) => {
   const [fields, setFields] = React.useState([])
@@ -44,6 +128,8 @@ const Attributes = ({ authenticated, searchText }) => {
   const [form, setForm] = React.useState(emptyForm)
   const [deleteTarget, setDeleteTarget] = React.useState(null)
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
+  const [browseKey, setBrowseKey] = React.useState(null)
+  const [reordering, setReordering] = React.useState(false)
 
   const load = React.useCallback(() => {
     AttributeService.getOverview()
@@ -86,6 +172,7 @@ const Attributes = ({ authenticated, searchText }) => {
       parent_key: field.parent_key || '',
       rating_max: field.rating_max || 5,
       multi: field.multi,
+      icon: field.icon || '',
     })
     setDialogOpen(true)
   }
@@ -99,6 +186,7 @@ const Attributes = ({ authenticated, searchText }) => {
           parent_key: form.parent_key || null,
           rating_max: form.type === 'rating' ? form.rating_max : undefined,
           multi: form.multi,
+          icon: form.icon.trim(),
         })
       } else {
         await AttributeService.createField({
@@ -107,6 +195,7 @@ const Attributes = ({ authenticated, searchText }) => {
           parent_key: form.parent_key || null,
           rating_max: form.type === 'rating' ? form.rating_max : undefined,
           multi: form.multi,
+          icon: form.icon.trim(),
         })
       }
       setDialogOpen(false)
@@ -127,7 +216,29 @@ const Attributes = ({ authenticated, searchText }) => {
     }
   }
 
+  // Move a field up/down and persist the new order. Reorder works on the full
+  // list (not the search-filtered view) so positions stay meaningful.
+  const move = async (key, dir) => {
+    const idx = fields.findIndex((f) => f.key === key)
+    if (idx < 0) return
+    const swap = idx + dir
+    if (swap < 0 || swap >= fields.length) return
+    const next = fields.slice()
+    ;[next[idx], next[swap]] = [next[swap], next[idx]]
+    setFields(next)
+    setReordering(true)
+    try {
+      await AttributeService.reorderFields(next.map((f) => f.key))
+    } catch (err) {
+      console.error('Error reordering:', err)
+      load()
+    } finally {
+      setReordering(false)
+    }
+  }
+
   const parentOptions = fields.filter((f) => f.key !== editingField?.key)
+  const canReorder = !searchText
 
   if (loading) return <LoadingSpinner />
 
@@ -164,6 +275,8 @@ const Attributes = ({ authenticated, searchText }) => {
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
             {filteredFields.map((f) => {
               const meta = TYPE_META[f.type] || TYPE_META.text
+              const fullIdx = fields.findIndex((x) => x.key === f.key)
+              const isBrowsing = browseKey === f.key
               return (
                 <Box
                   key={f.key}
@@ -175,6 +288,26 @@ const Attributes = ({ authenticated, searchText }) => {
                   }}
                 >
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                    {authenticated && canReorder && (
+                      <Box sx={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+                        <IconButton
+                          size="small"
+                          disabled={fullIdx <= 0 || reordering}
+                          onClick={() => move(f.key, -1)}
+                          sx={{ color: '#FFFFFF66', p: 0.25, '&:hover': { color: 'white' } }}
+                        >
+                          <KeyboardArrowUpIcon fontSize="small" />
+                        </IconButton>
+                        <IconButton
+                          size="small"
+                          disabled={fullIdx >= fields.length - 1 || reordering}
+                          onClick={() => move(f.key, 1)}
+                          sx={{ color: '#FFFFFF66', p: 0.25, '&:hover': { color: 'white' } }}
+                        >
+                          <KeyboardArrowDownIcon fontSize="small" />
+                        </IconButton>
+                      </Box>
+                    )}
                     <Box
                       sx={{
                         width: 34,
@@ -186,9 +319,10 @@ const Attributes = ({ authenticated, searchText }) => {
                         alignItems: 'center',
                         justifyContent: 'center',
                         flexShrink: 0,
+                        fontSize: 18,
                       }}
                     >
-                      {meta.icon}
+                      {f.icon || meta.icon}
                     </Box>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -207,8 +341,21 @@ const Attributes = ({ authenticated, searchText }) => {
                         {f.value_count} value{f.value_count !== 1 ? 's' : ''} set
                       </Typography>
                     </Box>
+                    <Button
+                      size="small"
+                      startIcon={isBrowsing ? <ExpandMoreIcon /> : <GridViewIcon />}
+                      onClick={() => setBrowseKey(isBrowsing ? null : f.key)}
+                      sx={{
+                        flexShrink: 0,
+                        color: isBrowsing ? '#3399FF' : '#FFFFFF99',
+                        textTransform: 'none',
+                        '&:hover': { bgcolor: '#FFFFFF0D' },
+                      }}
+                    >
+                      {isBrowsing ? 'Hide' : 'Browse'}
+                    </Button>
                     {authenticated && (
-                      <Box sx={{ display: 'flex', gap: 0.5 }}>
+                      <Box sx={{ display: 'flex', gap: 0.5, flexShrink: 0 }}>
                         <IconButton size="small" onClick={() => openEdit(f)} sx={{ color: '#FFFFFF88' }}>
                           <EditIcon fontSize="small" />
                         </IconButton>
@@ -219,7 +366,7 @@ const Attributes = ({ authenticated, searchText }) => {
                     )}
                   </Box>
 
-                  {f.type === 'enum' && f.option_groups?.length > 0 && (
+                  {f.type === 'enum' && f.option_groups?.length > 0 && !isBrowsing && (
                     <Box sx={{ mt: 1.5, pl: 5.5, display: 'flex', flexDirection: 'column', gap: 1 }}>
                       {f.option_groups.map((g) => (
                         <Box key={g.game} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -247,6 +394,12 @@ const Attributes = ({ authenticated, searchText }) => {
                       ))}
                     </Box>
                   )}
+
+                  <Collapse in={isBrowsing} unmountOnExit mountOnEnter>
+                    <Box sx={{ mt: 2, borderTop: '1px solid #FFFFFF14', pt: 1 }}>
+                      {isBrowsing && <FieldBrowse fieldKey={f.key} authenticated={authenticated} />}
+                    </Box>
+                  </Collapse>
                 </Box>
               )
             })}
@@ -258,17 +411,31 @@ const Attributes = ({ authenticated, searchText }) => {
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} PaperProps={{ sx: dialogPaperSx }} maxWidth="xs" fullWidth>
         <DialogTitle sx={dialogTitleSx}>{editingField ? 'Edit Field' : 'New Attribute Field'}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '20px !important' }}>
-          <Box>
-            <Typography sx={labelSx}>Label</Typography>
-            <TextField
-              autoFocus
-              fullWidth
-              size="small"
-              value={form.label}
-              onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
-              sx={inputSx}
-              placeholder="e.g. Map, Players, Score, Platform"
-            />
+          <Box sx={{ display: 'flex', gap: 1.5 }}>
+            <Box sx={{ width: 76, flexShrink: 0 }}>
+              <Typography sx={labelSx}>Icon</Typography>
+              <TextField
+                fullWidth
+                size="small"
+                value={form.icon}
+                onChange={(e) => setForm((f) => ({ ...f, icon: e.target.value }))}
+                sx={{ ...inputSx, '& input': { textAlign: 'center', fontSize: 18 } }}
+                placeholder="🎯"
+                inputProps={{ maxLength: 8 }}
+              />
+            </Box>
+            <Box sx={{ flex: 1 }}>
+              <Typography sx={labelSx}>Label</Typography>
+              <TextField
+                autoFocus
+                fullWidth
+                size="small"
+                value={form.label}
+                onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
+                sx={inputSx}
+                placeholder="e.g. Map, Players, Score, Platform"
+              />
+            </Box>
           </Box>
 
           {!editingField && (

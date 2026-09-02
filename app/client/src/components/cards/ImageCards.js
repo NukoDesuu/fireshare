@@ -7,7 +7,7 @@ import SensorsIcon from '@mui/icons-material/Sensors'
 import MasonryImageCard from './MasonryImageCard'
 import MediaGroupHeader from '../ui/MediaGroupHeader'
 import TimelineGroupSection from '../ui/TimelineGroupSection'
-import { ImageService } from '../../services'
+import { ImageService, AttributeService } from '../../services'
 
 // Stable per-image delay derived from image ID so it doesn't change across re-renders
 function stableDelay(id) {
@@ -30,6 +30,7 @@ const LazyImageCard = ({
   editMode,
   selected,
   onSelect,
+  attributeBadges,
 }) => {
   const [activated, setActivated] = React.useState(false)
   const ref = React.useRef()
@@ -118,6 +119,7 @@ const LazyImageCard = ({
             editMode={editMode}
             selected={selected}
             onSelect={onSelect}
+            attributeBadges={attributeBadges}
           />
         </motion.div>
       )}
@@ -136,6 +138,7 @@ const MasonryBlock = ({
   authenticated,
   handleDelete,
   selectedImages,
+  badges = {},
 }) => (
   <Box sx={{ columnCount, columnGap: '8px' }}>
     {items.map((img) => (
@@ -150,6 +153,7 @@ const MasonryBlock = ({
         editMode={editMode}
         selected={selectedImages?.has(img.image_id)}
         onSelect={onImageSelect}
+        attributeBadges={badges[img.image_id]}
       />
     ))}
   </Box>
@@ -177,12 +181,38 @@ const ImageCards = React.memo(
     const [alert, setAlert] = React.useState({ open: false })
     const [columnCount, setColumnCount] = React.useState(3)
     const [listVersion, setListVersion] = React.useState(0)
+    const [badges, setBadges] = React.useState({})
     const containerRef = React.useRef()
 
     React.useEffect(() => {
       setImages(images || [])
       setListVersion((v) => v + 1)
     }, [images])
+
+    // Batch-load compact attribute badges for the images in this list.
+    React.useEffect(() => {
+      const ids = (imgs || []).map((i) => i.image_id).filter((id) => id && !(id in badges))
+      if (ids.length === 0) return
+      let cancelled = false
+      // chunk so a huge masonry list doesn't send one enormous body
+      const chunks = []
+      for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200))
+      chunks.forEach((chunk) => {
+        AttributeService.attributeBadges('image', chunk, 5)
+          .then((res) => {
+            if (cancelled) return
+            const next = { ...res.data }
+            chunk.forEach((id) => {
+              if (!(id in next)) next[id] = []
+            })
+            setBadges((prev) => ({ ...prev, ...next }))
+          })
+          .catch(() => {})
+      })
+      return () => {
+        cancelled = true
+      }
+    }, [imgs]) // eslint-disable-line react-hooks/exhaustive-deps
 
     React.useEffect(() => {
       if (!imgs || imgs.length === 0) {
@@ -308,6 +338,7 @@ const ImageCards = React.memo(
                     authenticated={authenticated}
                     handleDelete={handleDelete}
                     selectedImages={selectedImages}
+                    badges={badges}
                   />
                 </TimelineGroupSection>
               ) : (
@@ -338,6 +369,7 @@ const ImageCards = React.memo(
                 editMode={editMode}
                 selected={selectedImages?.has(img.image_id)}
                 onSelect={onImageSelect}
+                attributeBadges={badges[img.image_id]}
               />
             ))}
           </Box>
