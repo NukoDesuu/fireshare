@@ -31,6 +31,7 @@ export const buildEmptyFilter = () => ({
   series_ids: [],
   collection_ids: [],
   tag_ids: [],
+  no_tags: false,
   attributes: {},
   duration: {},
 })
@@ -42,6 +43,7 @@ export const isFilterActive = (f) => {
     (f.series_ids && f.series_ids.length) ||
     (f.collection_ids && f.collection_ids.length) ||
     (f.tag_ids && f.tag_ids.length) ||
+    !!f.no_tags ||
     (f.attributes && Object.keys(f.attributes).length) ||
     (f.duration && (f.duration.min != null || f.duration.max != null))
   )
@@ -54,6 +56,7 @@ export const filterCount = (f) => {
   n += (f.series_ids || []).length
   n += (f.collection_ids || []).length
   n += (f.tag_ids || []).length
+  if (f.no_tags) n += 1
   n += Object.keys(f.attributes || {}).length
   if (f.duration && (f.duration.min != null || f.duration.max != null)) n += 1
   return n
@@ -135,6 +138,13 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
     const attributes = { ...f.attributes }
     if (min == null && max == null) delete attributes[fieldKey]
     else attributes[fieldKey] = { ...(min != null ? { min } : {}), ...(max != null ? { max } : {}) }
+    patch({ attributes })
+  }
+
+  const toggleAttrEmpty = (fieldKey) => {
+    const attributes = { ...f.attributes }
+    if (attributes[fieldKey]?.empty) delete attributes[fieldKey]
+    else attributes[fieldKey] = { empty: true }
     patch({ attributes })
   }
 
@@ -253,11 +263,21 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
           <Box sx={sectionSx}>
             <Typography sx={headSx}>Tags (must have all)</Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+              <Chip
+                label="No tags"
+                size="small"
+                onClick={() => patch({ no_tags: !f.no_tags, tag_ids: f.no_tags ? f.tag_ids : [] })}
+                sx={{
+                  bgcolor: f.no_tags ? '#2684FF' : '#FFFFFF12',
+                  color: 'white',
+                }}
+              />
               {tags.map((t) => (
                 <Chip
                   key={t.id}
                   label={t.name}
                   size="small"
+                  disabled={!!f.no_tags}
                   onClick={() => toggleInList('tag_ids', t.id)}
                   sx={{
                     bgcolor: (f.tag_ids || []).includes(t.id) ? '#2684FF' : '#FFFFFF12',
@@ -323,12 +343,22 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
           const opts = fac?.options
             ? fac.options.map((o) => ({ id: o.option_id, value: o.value, count: o.count }))
             : (fieldOptions[field.key] || []).map((o) => ({ id: o.id, value: o.value }))
-          if (!opts.length) return null
+          const isEmpty = !!f.attributes[field.key]?.empty
+          if (!opts.length && !isEmpty) return null
           const sel = f.attributes[field.key]?.option_ids || []
           return (
             <Box key={field.key} sx={sectionSx}>
               <Typography sx={headSx}>{field.label}</Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                <Chip
+                  label="No value"
+                  size="small"
+                  onClick={() => toggleAttrEmpty(field.key)}
+                  sx={{
+                    bgcolor: isEmpty ? '#2684FF' : '#FFFFFF12',
+                    color: 'white',
+                  }}
+                />
                 {opts.map((o) => {
                   const isSel = sel.includes(o.id)
                   const c = o.count ?? optCount(field.key, o.id)
@@ -337,6 +367,7 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
                       key={o.id}
                       label={c != null ? `${o.value} (${c})` : o.value}
                       size="small"
+                      disabled={isEmpty}
                       onClick={() => setAttrEnum(field.key, o.id)}
                       sx={{
                         bgcolor: isSel ? '#2684FF' : '#FFFFFF12',
@@ -355,8 +386,9 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
           const fac = enumFacet(field.key)
           const lo = fac?.min ?? 0
           const hi = fac?.max ?? (field.type === 'rating' ? field.rating_max || 5 : 100)
-          if (hi <= lo) return null
           const cur = f.attributes[field.key] || {}
+          const isEmpty = !!cur.empty
+          if (hi <= lo && !isEmpty) return null
           return (
             <Box key={field.key} sx={sectionSx}>
               <Typography sx={headSx}>
@@ -367,20 +399,33 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
                   </Box>
                 )}
               </Typography>
-              <Box sx={{ px: 1 }}>
-                <Slider
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: hi > lo ? 1 : 0 }}>
+                <Chip
+                  label="No value"
                   size="small"
-                  min={lo}
-                  max={hi}
-                  value={[cur.min ?? lo, cur.max ?? hi]}
-                  onChange={(_, v) => {
-                    const [mn, mx] = v
-                    setAttrRange(field.key, mn > lo ? mn : null, mx < hi ? mx : null)
+                  onClick={() => toggleAttrEmpty(field.key)}
+                  sx={{
+                    bgcolor: isEmpty ? '#2684FF' : '#FFFFFF12',
+                    color: 'white',
                   }}
-                  valueLabelDisplay="auto"
-                  sx={{ color: '#2684FF' }}
                 />
               </Box>
+              {hi > lo && (
+                <Box sx={{ px: 1, opacity: isEmpty ? 0.4 : 1, pointerEvents: isEmpty ? 'none' : 'auto' }}>
+                  <Slider
+                    size="small"
+                    min={lo}
+                    max={hi}
+                    value={[cur.min ?? lo, cur.max ?? hi]}
+                    onChange={(_, v) => {
+                      const [mn, mx] = v
+                      setAttrRange(field.key, mn > lo ? mn : null, mx < hi ? mx : null)
+                    }}
+                    valueLabelDisplay="auto"
+                    sx={{ color: '#2684FF' }}
+                  />
+                </Box>
+              )}
             </Box>
           )
         })}

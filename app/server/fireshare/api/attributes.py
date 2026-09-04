@@ -904,9 +904,11 @@ def bulk_set_attributes():
 #   series_ids:     [int, ...],                     OR-match
 #   collection_ids: [int, ...],                     OR-match
 #   tag_ids:        [int, ...],                     AND-match (has every tag)
+#   no_tags:        bool,                            item has zero tags
 #   attributes: {
 #     <field_key>: { option_ids: [int, ...] }   -- enum: item has >=1 of these
 #     <field_key>: { min: n, max: n }           -- number/rating range
+#     <field_key>: { empty: true }              -- item has no value for this field
 #   },                                            AND across fields
 #   duration: { min: sec, max: sec },             video only
 #   sort:  'newest'|'oldest'|'longest'|'shortest'|'name_asc'|'name_desc'|'most_views'|'least_views',
@@ -940,6 +942,12 @@ def _media_ids_for_games(media_type, game_ids):
     col = _MEDIA_ID_COL[media_type]
     rows = link.query.filter(link.game_id.in_(game_ids)).with_entities(getattr(link, col)).all()
     return {r[0] for r in rows}
+
+
+def _all_media_ids(media_type):
+    model = _MEDIA_MODEL[media_type]
+    id_col = _MEDIA_ID_COL[media_type]
+    return {r[0] for r in model.query.with_entities(getattr(model, id_col)).all()}
 
 
 def _candidate_ids_for(media_type, data, fields_by_key):
@@ -997,11 +1005,33 @@ def _candidate_ids_for(media_type, data, fields_by_key):
         ).all()
         _restrict({r[0] for r in rows})
 
+    # no_tags — item carries no tags at all
+    if data.get('no_tags'):
+        rows = tag_link_model.query.with_entities(getattr(tag_link_model, id_col)).all()
+        tagged_ids = {r[0] for r in rows}
+        _restrict(_all_media_ids(media_type) - tagged_ids)
+
     # attributes — AND across fields
     attrs = data.get('attributes') or {}
     for fkey, spec in attrs.items():
         field = fields_by_key.get(fkey)
         if not field or not spec:
+            continue
+        if spec.get('empty'):
+            # item has no value at all for this field (enum or scalar)
+            if field.type == 'enum':
+                rows = MediaAttributeOption.query.filter(
+                    MediaAttributeOption.media_type == media_type,
+                    MediaAttributeOption.field_key == fkey,
+                ).with_entities(MediaAttributeOption.media_id).all()
+            else:
+                rows = MediaAttribute.query.filter(
+                    MediaAttribute.media_type == media_type,
+                    MediaAttribute.field_key == fkey,
+                    (MediaAttribute.value_number.isnot(None)) | (MediaAttribute.value_text.isnot(None)),
+                ).with_entities(MediaAttribute.media_id).all()
+            set_ids = {r[0] for r in rows}
+            _restrict(_all_media_ids(media_type) - set_ids)
             continue
         if field.type == 'enum':
             opt_ids = spec.get('option_ids') or []
