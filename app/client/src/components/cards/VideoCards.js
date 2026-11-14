@@ -25,6 +25,9 @@ const VideoCards = ({
   layout = null, // [{ ...group, top, height, live }] from useTimelineLayout
   onGroupMeasure = null,
   groupHeaderOffset = 0,
+  // Suppressed on a profile page, where every card has the same uploader and the
+  // byline would just repeat the page's own heading.
+  hideUploader = false,
 }) => {
   const [vids, setVideos] = React.useState(videos)
   const [alert, setAlert] = React.useState({ open: false })
@@ -223,6 +226,7 @@ const VideoCards = ({
                   onRemoveFromView={handleDelete}
                   removeOnMove={removeOnMove}
                   attributeBadges={badges[v.video_id]}
+                  hideUploader={hideUploader}
                 />
               </motion.div>
             )

@@ -6,6 +6,7 @@ import Login from './views/Login'
 import Watch from './views/Watch'
 import ViewImage from './views/ViewImage'
 import Dashboard from './views/Dashboard'
+import Home from './views/Home'
 import NotFound from './views/NotFound'
 import Settings from './views/Settings'
 import ImageFeed from './views/ImageFeed'
@@ -18,10 +19,13 @@ import TagVideos from './views/TagVideos'
 import Attributes from './views/Attributes'
 import Browse from './views/Browse'
 import FileManager from './views/FileManager'
+import Profile from './views/Profile'
+import SetupPassword from './views/SetupPassword'
 import darkTheme from './common/darkTheme'
 import { ConfigService } from './services'
 import { getSetting, setSetting } from './common/utils'
 import AuthWrapper from './components/utils/AuthWrapper'
+import LandingRoute from './components/utils/LandingRoute'
 import MainNavbar from './components/nav/MainNavbar'
 import GlobalDragDropOverlay from './components/utils/GlobalDragDropOverlay'
 
@@ -48,18 +52,39 @@ export default function App() {
         <CssBaseline />
         <GlobalDragDropOverlay>
           <Routes>
+            {/* "/" is not a page of its own: it forwards to whichever page the
+                administrator put at the top of the sidebar. The Videos page it
+                used to hold now lives at "/videos" so that the sidebar can link
+                to it without passing back through that decision. */}
+            <Route path="/" element={<LandingRoute />} />
             <Route
-              path="/"
+              path="/videos"
               element={
                 <AuthWrapper>
                   <MainNavbar
-                    page="/"
+                    page="/videos"
                     collapsed={!drawerOpen}
                     searchable
                     styleToggle
                     searchPlaceholder="Search title, game, or #tag..."
                   >
                     <Dashboard />
+                  </MainNavbar>
+                </AuthWrapper>
+              }
+            />
+            <Route
+              path="/home"
+              element={
+                <AuthWrapper>
+                  <MainNavbar
+                    page="/home"
+                    collapsed={!drawerOpen}
+                    searchable
+                    styleToggle
+                    searchPlaceholder="Search title, game, or #tag..."
+                  >
+                    <Home />
                   </MainNavbar>
                 </AuthWrapper>
               }
@@ -220,6 +245,24 @@ export default function App() {
                     <FileManager />
                   </MainNavbar>
                 </AuthWrapper>
+              }
+            />
+            <Route
+              path="/profile/:username"
+              element={
+                <AuthWrapper>
+                  <MainNavbar page="/profile" collapsed={!drawerOpen} mainPadding={0}>
+                    <Profile />
+                  </MainNavbar>
+                </AuthWrapper>
+              }
+            />
+            <Route
+              path="/setup-password"
+              element={
+                <MainNavbar page="/setup-password" mainPadding={0} toolbar={false}>
+                  <SetupPassword />
+                </MainNavbar>
               }
             />
             <Route

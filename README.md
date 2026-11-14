@@ -1,7 +1,7 @@
 <!-- PROJECT LOGO -->
 <br />
 <p align="center">
-  <a href="https://github.com/ShaneIsrael/fireshare">
+  <a href="https://github.com/fireshare-app/fireshare">
     <img src="app/client/src/assets/logo.png" alt="Logo" width="120" height="160">
   </a>
 
@@ -10,17 +10,17 @@
   <p align="center">
     Share your game clips, videos, or other media via unique links.
     <br /><br />
-    <a href="https://github.com/shaneisrael/fireshare/actions">
-      <img alt="Docker Build" src="https://github.com/shaneisrael/fireshare/actions/workflows/docker-publish-main.yml/badge.svg" />
+    <a href="https://github.com/fireshare-app/fireshare/actions">
+      <img alt="Docker Build" src="https://github.com/fireshare-app/fireshare/actions/workflows/docker-publish-main.yml/badge.svg" />
     </a>
     <a href="https://hub.docker.com/r/shaneisrael/fireshare">
       <img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/shaneisrael/fireshare?label=docker%20pulls">
     </a>
     <a href="https://hub.docker.com/r/shaneisrael/fireshare/tags?page=1&ordering=last_updated">
-      <img alt="GitHub tag (latest SemVer)" src="https://img.shields.io/github/v/tag/shaneisrael/fireshare?label=version">
+      <img alt="GitHub tag (latest SemVer)" src="https://img.shields.io/github/v/tag/fireshare-app/fireshare?label=version">
     </a>
-    <a href="https://github.com/shaneisrael/fireshare/stargazers">
-      <img alt="GitHub stars" src="https://img.shields.io/github/stars/shaneisrael/fireshare">
+    <a href="https://github.com/fireshare-app/fireshare/stargazers">
+      <img alt="GitHub stars" src="https://img.shields.io/github/stars/fireshare-app/fireshare">
     </a>
     <br /><br />
     <a href="https://www.buymeacoffee.com/shaneisrael">
@@ -29,7 +29,7 @@
     <br /><br />
     <a href="https://demo.fireshare.net">Live Demo</a>
     &nbsp;&middot;&nbsp;
-    <a href="https://github.com/ShaneIsrael/fireshare/issues">Report a Bug</a>
+    <a href="https://github.com/fireshare-app/fireshare/issues">Report a Bug</a>
   </p>
 </p>
 
@@ -42,8 +42,9 @@ If Fireshare is useful to you, [GitHub Sponsors](https://github.com/sponsors/Sha
 - Share videos through unique links
 - Public / private feeds (private is link-only)
 - [Video transcoding with CPU or GPU](#transcoding-optional)
+- [HDR to SDR tone mapping for washed-out HDR captures](#hdr-videos)
 - Password protected videos
-- Game-based organization with cover art
+- Game-based organization with cover art, including games you add by hand with your own artwork
 - Folder sharing
 - Mobile device support
 - Uploads (optional, can be restricted)
@@ -53,9 +54,11 @@ If Fireshare is useful to you, [GitHub Sponsors](https://github.com/sponsors/Sha
 - Open Graph metadata for rich link previews
 - [Notifications to Discord and others](./docs/Notifications.md)
 - RSS feed for new public videos
-- [LDAP support](./docs/LDAP.md)
+- [Multiple users with per-user permissions](./docs/Users.md)
+- [Shareable user profiles for uploads](./docs/Users.md#profiles)
 - [Two-factor authentication (TOTP authenticator apps)](./docs/Security.md#two-factor-authentication-mfa)
 - [Login IP whitelisting](./docs/Security.md#login-ip-whitelist)
+- [Upload tokens for scripts and other tools](./docs/UploadTokens.md)
 
 ## Supported Video Formats
 
@@ -130,7 +133,8 @@ services:
     environment:
       - ADMIN_USERNAME=your-admin-username
       - ADMIN_PASSWORD=your-admin-password
-      - SECRET_KEY=replace_with_random_string_can_be_anything
+      # A key for signing login cookies is generated on first start and kept in
+      # /data, so there is nothing to set here. See docs/Security.md
       # The domain your instance is hosted at. e.x: demo.fireshare.net
       # this is required for opengraph to work correctly for shared links.
       - DOMAIN=
@@ -190,10 +194,6 @@ Use the lite image by appending `-lite` to your tag:
 
 ## Configuration
 
-### LDAP
-
-See [LDAP.md](./docs/LDAP.md) for setup instructions.
-
 ### Security (IP Whitelist & Two-Factor Authentication)
 
 Fireshare can restrict logins to a whitelist of IP addresses/CIDR ranges and supports TOTP two-factor
@@ -210,9 +210,21 @@ ENABLE_TRANSCODING=true
 TRANSCODE_GPU=true   # optional, NVIDIA only
 ```
 
-CPU transcoding works out of the box. For NVIDIA GPU transcoding, you only need an NVIDIA GPU on the host. The image handles drivers and toolkit.
+CPU transcoding works out of the box. For NVIDIA GPU transcoding you need three things: an NVIDIA GPU with NVENC support, the NVIDIA driver and [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) installed on the host, and the container started with GPU access (`--gpus all` or `runtime: nvidia`).
+
+The image ships with `NVIDIA_DRIVER_CAPABILITIES=compute,utility,video`, which is what makes the NVIDIA Container Toolkit mount the NVENC libraries into the container. You do not need to set it yourself. If you do override it, it must include `video` (or be `all`), otherwise `nvidia-smi` will work inside the container but ffmpeg will have no NVENC encoder and Fireshare will fall back to CPU transcoding.
 
 **GPU requirements:** NVIDIA GPU with NVENC support.
+
+#### Docker / Docker Compose Setup
+
+1. Install the NVIDIA driver and NVIDIA Container Toolkit on the host.
+2. In `docker-compose.yml`, uncomment either `runtime: nvidia` or the `deploy.resources.reservations.devices` block (or pass `--gpus all` to `docker run`).
+3. Set:
+   ```
+   ENABLE_TRANSCODING=true
+   TRANSCODE_GPU=true
+   ```
 
 #### Unraid Setup
 
@@ -223,6 +235,7 @@ CPU transcoding works out of the box. For NVIDIA GPU transcoding, you only need 
    TRANSCODE_GPU=true
    NVIDIA_DRIVER_CAPABILITIES=all
    ```
+   `NVIDIA_DRIVER_CAPABILITIES` is optional on current images, which already default to `compute,utility,video`. It is required on older images, and harmless to keep.
 3. Add `--gpus=all` to "Extra Parameters".
 
 #### Encoder Selection
@@ -244,6 +257,23 @@ Fireshare automatically selects the best available encoder.
 | H.264   | Most compatible, faster encoding |
 | AV1     | Best compression, slower         |
 
+#### HDR Videos
+
+HDR captures (10-bit BT.2020 with the PQ or HLG transfer, as NVIDIA and console recorders produce) play back flat and washed out in most browsers, and plain transcodes inherit the problem. Fireshare flags these videos and can make a tone-mapped SDR copy at the source resolution, which then plays as the **Source** quality and is what the lower qualities are made from. The original file is never modified, and the copy can be removed again from the video's editor.
+
+Open an HDR video, choose **Edit**, and use the **Dynamic Range** row: pick an operator and apply it, or **Compare** the operators side by side on a few random frames of the video before choosing. Under Settings → Transcoding you can set the default operator and turn on automatic conversion of every HDR video (`transcoding.tonemap_default` and `transcoding.auto_tonemap` in `config.json`).
+
+| Operator | Needs                                  | Notes                                                  |
+| -------- | -------------------------------------- | ------------------------------------------------------ |
+| bt.2390  | ffmpeg with libplacebo + a Vulkan device | The broadcast standard. Even-handed and faithful. On the GPU with the NVIDIA runtime, otherwise through Mesa's software Vulkan, which is slow |
+| spline   | ffmpeg with libplacebo + a Vulkan device | libplacebo's own curve; keeps contrast and punch        |
+| bt.2446a | ffmpeg with libplacebo + a Vulkan device | The other broadcast standard; brighter and more vivid   |
+| hable    | ffmpeg with libzimg (zscale), or libplacebo + GPU | Default on CPU, darker and more contrasty      |
+| mobius   | ffmpeg with libzimg (zscale), or libplacebo + GPU | Lighter than hable                             |
+| reinhard | ffmpeg with libzimg (zscale), or libplacebo + GPU | Lightest                                       |
+
+`Auto` picks bt.2390 when libplacebo can run on a GPU and hable otherwise. When a GPU is available every operator runs on it through libplacebo; without one, hable, mobius and reinhard run on the CPU. Each operator shows a GPU or CPU badge where it is chosen. Operators the server's ffmpeg cannot run are greyed out. Both images ship every operator; for bt.2390 to use the GPU the container needs `graphics` in `NVIDIA_DRIVER_CAPABILITIES`, which the full image sets by default.
+
 ### Docker Environment Variables
 
 See [EnvironmentVariables.md](./docs/EnvironmentVariables.md) for the full list of available environment variables.
@@ -256,7 +286,7 @@ See [EnvironmentVariables.md](./docs/EnvironmentVariables.md) for the full list 
 
 1. Clone the repo:
    ```sh
-   git clone https://github.com/ShaneIsrael/fireshare.git
+   git clone https://github.com/fireshare-app/fireshare.git
    ```
 2. Start backend services from the project root:
    ```sh
@@ -285,7 +315,7 @@ Contributions are welcome. For larger changes, open an issue first to align on s
 5. Rebase on latest `develop`
 6. Open a pull request to `develop`
 
-For issues and feature requests, visit the [issue tracker](https://github.com/ShaneIsrael/fireshare/issues).
+For issues and feature requests, visit the [issue tracker](https://github.com/fireshare-app/fireshare/issues).
 
 **Please DO NOT open a pull request for a feature or addition that was not previously discussed with me. Pull requests that do this will be automatically closed.**
 
@@ -297,7 +327,7 @@ If you update models, create a migration and review it before opening a pull req
 
 ## Troubleshooting
 
-See [TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) for a full guide covering installation issues, playback problems, permission errors, transcoding, LDAP, and more.
+See [TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) for a full guide covering installation issues, playback problems, permission errors, transcoding, and more.
 
 ---
 
@@ -305,11 +335,11 @@ See [TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) for a full guide covering in
 
 If you like the project, consider giving it a star. It helps increase visibility and supports continued development.
 
-<a href="https://www.star-history.com/?repos=shaneisrael%2Ffireshare&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=fireshare-app%2Ffireshare&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=shaneisrael/fireshare&type=date&theme=dark&legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=shaneisrael/fireshare&type=date&legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=shaneisrael/fireshare&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=fireshare-app/fireshare&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=fireshare-app/fireshare&type=date&legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=fireshare-app/fireshare&type=date&legend=top-left" />
   </picture>
 </a>
 

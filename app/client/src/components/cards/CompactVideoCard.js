@@ -2,6 +2,7 @@ import React from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Box, Chip, Typography, IconButton, Menu, MenuItem, ListItemIcon, Skeleton, Tooltip } from '@mui/material'
 import TagChip from '../ui/TagChip'
+import UploaderMention from '../user/UploaderMention'
 import LockIcon from '@mui/icons-material/Lock'
 import LinkIcon from '@mui/icons-material/Link'
 import VisibilityIcon from '@mui/icons-material/Visibility'
@@ -14,7 +15,15 @@ import FolderIcon from '@mui/icons-material/Folder'
 import CheckIcon from '@mui/icons-material/Check'
 import CloseIcon from '@mui/icons-material/Close'
 import { CopyToClipboard } from 'react-copy-to-clipboard'
-import { getPublicWatchUrl, toHHMMSS, getVideoUrl, getSetting, getPosterUrl, getGameAssetUrl } from '../../common/utils'
+import {
+  getPublicWatchUrl,
+  toHHMMSS,
+  getVideoUrl,
+  getMediaVersion,
+  getSetting,
+  getPosterUrl,
+  getGameAssetUrl,
+} from '../../common/utils'
 import { GameService, VideoService, ConfigService } from '../../services'
 import AttributeBadges from '../ui/AttributeBadges'
 import UpdateDetailsModal from '../modal/UpdateDetailsModal'
@@ -39,6 +48,7 @@ const CompactVideoCard = ({
   removeOnMove = false,
   showTypeIndicator = false,
   attributeBadges = null,
+  hideUploader = false,
 }) => {
   const [intVideo, setIntVideo] = React.useState(video)
   const [hover, setHover] = React.useState(false)
@@ -97,14 +107,15 @@ const CompactVideoCard = ({
     const v = videoRef.current
     if (!v) return
     if (hover && !isLocked) {
-      const { has_480p, has_720p, has_1080p } = intVideo?.info || video.info || {}
-      v.src = has_480p
-        ? getVideoUrl(video.video_id, '480p', video.extension)
-        : has_720p
-          ? getVideoUrl(video.video_id, '720p', video.extension)
-          : has_1080p
-            ? getVideoUrl(video.video_id, '1080p', video.extension)
-            : getVideoUrl(video.video_id, 'original', video.extension)
+      const info = intVideo?.info || video.info || {}
+      const version = getMediaVersion(info)
+      v.src = info.has_480p
+        ? getVideoUrl(video.video_id, '480p', video.extension, version)
+        : info.has_720p
+          ? getVideoUrl(video.video_id, '720p', video.extension, version)
+          : info.has_1080p
+            ? getVideoUrl(video.video_id, '1080p', video.extension, version)
+            : getVideoUrl(video.video_id, 'original', video.extension, version)
       v.muted = true
       v.play().catch(() => {})
     } else {
@@ -116,7 +127,7 @@ const CompactVideoCard = ({
 
   const cardRef = React.useRef(null)
   const isTouchDevice = React.useRef(
-    typeof window !== 'undefined' && window.matchMedia('(hover: none) and (pointer: coarse)').matches
+    typeof window !== 'undefined' && window.matchMedia('(hover: none) and (pointer: coarse)').matches,
   )
 
   React.useEffect(() => {
@@ -391,6 +402,7 @@ const CompactVideoCard = ({
       if (update.description !== undefined) setDescription(update.description || '')
       if ('game' in update) setGame(update.game)
       if (update.tags !== undefined) setLocalTags(update.tags)
+      if ('uploader' in update) setIntVideo((v) => ({ ...v, uploader: update.uploader }))
     }
   }
 
@@ -440,6 +452,9 @@ const CompactVideoCard = ({
         currentRecordedAt={video.recorded_at}
         currentGame={game}
         currentHasPassword={intVideo?.info?.has_password}
+        currentUploader={intVideo?.uploader}
+        currentInfo={intVideo?.info}
+        onInfoChange={(info) => setIntVideo((v) => ({ ...v, info: { ...v.info, ...info } }))}
         alertHandler={alertHandler}
       />
 
@@ -969,25 +984,31 @@ const CompactVideoCard = ({
               </Box>
             )}
 
-            {/* Attribute badges */}
             <AttributeBadges badges={attributeBadges} max={5} />
-
-            {/* Recorded date */}
-            {video.recorded_at && (
-              <Typography
+            {/* Bottom meta row: recorded date and the uploader byline. Sharing one
+                row keeps card height identical whether or not media has an owner. */}
+            {(video.recorded_at || (intVideo.uploader && !hideUploader)) && (
+              <Box
                 sx={{
-                  fontSize: 14,
-                  color: '#FFFFFF80',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
                   mt: 'auto',
                   pt: 0.5,
+                  minWidth: 0,
                 }}
               >
-                {new Date(video.recorded_at).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-              </Typography>
+                {video.recorded_at && (
+                  <Typography sx={{ fontSize: 14, color: '#FFFFFF80', flexShrink: 0 }}>
+                    {new Date(video.recorded_at).toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })}
+                  </Typography>
+                )}
+                {!hideUploader && <UploaderMention uploader={intVideo.uploader} sx={{ ml: 'auto' }} />}
+              </Box>
             )}
           </Box>
 

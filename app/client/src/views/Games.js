@@ -31,14 +31,15 @@ import { dialogPaperSx, dialogTitleSx, helperTextSx, checkboxSx } from '../commo
 import { recordAssetBust, applyAssetBusts } from '../services/GameService'
 import { getGameAssetUrl, getSetting, setSetting } from '../common/utils'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
-import SnackbarAlert from '../components/alert/SnackbarAlert'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
+import CustomGameModal from '../components/modal/CustomGameModal'
+import SnackbarAlert from '../components/alert/SnackbarAlert'
 import GameArt from '../components/game/GameArt'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import GameOrgDialog from '../components/game/GameOrgDialog'
 import { ToggleButton, ToggleButtonGroup, Tooltip } from '@mui/material'
 
-const Games = ({ authenticated, searchText }) => {
+const Games = ({ authenticated, searchText, isAdmin, can }) => {
   const [games, setGames] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [editMode, setEditMode] = React.useState(false)
@@ -47,6 +48,9 @@ const Games = ({ authenticated, searchText }) => {
   const [deleteAssociatedVideos, setDeleteAssociatedVideos] = React.useState(false)
   const [toolbarTarget, setToolbarTarget] = React.useState(null)
   const [editingGame, setEditingGame] = React.useState(null)
+  const [addingGame, setAddingGame] = React.useState(false)
+  const [loadedHeroes, setLoadedHeroes] = React.useState(new Set())
+  const handleCustomGameSaved = () => { setAddingGame(false); setEditingGame(null); loadGames() }
   const [customDialog, setCustomDialog] = React.useState({ open: false, game: null })
   const [orgDialog, setOrgDialog] = React.useState({ open: false, game: null })
   const [alert, setAlert] = React.useState({ open: false })
@@ -55,6 +59,7 @@ const Games = ({ authenticated, searchText }) => {
   const navigate = useNavigate()
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
+  const canManageGames = Boolean(isAdmin) || (typeof can === 'function' && can('manage_games'))
 
   // Filter games based on search text
   const filteredGames = React.useMemo(() => {
@@ -574,9 +579,18 @@ const Games = ({ authenticated, searchText }) => {
       {/* Edit Game Assets Modal (SteamGridDB games) */}
       <EditGameAssetsModal
         game={editingGame}
-        open={!!editingGame}
+        open={Boolean(editingGame) && !editingGame.custom}
         onClose={() => setEditingGame(null)}
         onSaved={handleAssetSaved}
+      />
+      <CustomGameModal
+        game={editingGame?.custom ? editingGame : null}
+        open={addingGame || Boolean(editingGame?.custom)}
+        onClose={() => {
+          setAddingGame(false)
+          setEditingGame(null)
+        }}
+        onSaved={handleCustomGameSaved}
       />
 
       {/* Create / edit custom game */}

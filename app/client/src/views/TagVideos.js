@@ -10,7 +10,7 @@ import EditImageModal from '../components/modal/EditImageModal'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
 import MediaTypeToggle from '../components/ui/MediaTypeToggle'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
-import { SORT_OPTIONS } from '../common/constants'
+import { SORT_OPTIONS, SORT_SELECT_WIDTH } from '../common/constants'
 import { sortSelectTheme as selectSortTheme } from '../common/reactSelectThemes'
 
 const TagVideos = ({ cardSize, authenticated, searchText }) => {

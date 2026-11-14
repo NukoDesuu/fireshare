@@ -40,7 +40,8 @@ import TagChip from '../components/ui/TagChip'
 import { folderSelectTheme as selectFolderTheme } from '../common/reactSelectThemes'
 import OutlinedIconButton from '../components/ui/OutlinedIconButton'
 import MarqueeSingleValue, { MarqueeOption } from '../components/ui/MarqueeSingleValue'
-import { SORT_OPTIONS, VIDEO_SORT_OPTIONS } from '../common/constants'
+import ToolbarFilterMenu from '../components/nav/ToolbarFilterMenu'
+import { SORT_OPTIONS, VIDEO_SORT_OPTIONS, PRIVACY_OPTIONS, SORT_SELECT_WIDTH, PRIVACY_SELECT_WIDTH } from '../common/constants'
 import { inputSx, dialogPaperSx, dialogTitleSx } from '../common/modalStyles'
 import FacetFilterDrawer, {
   buildEmptyFilter,
@@ -66,6 +67,7 @@ const Dashboard = ({
   const [folderList, setFolderList] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [dateSortOrder, setDateSortOrder] = React.useState(SORT_OPTIONS?.[0] || { value: 'newest', label: 'Newest' })
+  const [privacyFilter, setPrivacyFilter] = React.useState(PRIVACY_OPTIONS[0])
 
   const [alert, setAlert] = React.useState({ open: false })
 
@@ -100,6 +102,7 @@ const Dashboard = ({
   const [searchLoading, setSearchLoading] = React.useState(false)
   const theme = useTheme()
   const isMdDown = useMediaQuery(theme.breakpoints.down('md'))
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'))
 
   if (searchText !== search) {
     setSearch(searchText)
@@ -247,7 +250,7 @@ const Dashboard = ({
 
   // Get the filtered videos based on folder selection
   const displayVideos = React.useMemo(() => {
-    let base = filteredVideos || []
+    let base = (filteredVideos || []).filter((v) => privacyFilter.value === 'all' || v.info?.private === (privacyFilter.value === 'private'))
     if (searchResultIds) {
       base = base.filter((v) => searchResultIds.has(v.video_id))
     }
@@ -261,7 +264,7 @@ const Dashboard = ({
           .slice(0, -1)
           .filter((f) => f !== '')[0] === folder.value,
     )
-  }, [filteredVideos, folder, searchResultIds])
+  }, [filteredVideos, folder, searchResultIds, privacyFilter])
 
   // Sort videos by recorded date or views
   const sortedVideos = React.useMemo(() => {
@@ -568,6 +571,36 @@ const Dashboard = ({
       setAlert({ open: true, type: 'error', message: err.response?.data || 'Error updating dates' })
     }
   }
+  // Same filters the desktop toolbar shows inline, described for the collapsed
+  // mobile menu. The defaults drive the "filters are active" dot on the button.
+  const mobileFilters = [
+    showFolderDropdown &&
+      folderList.length > 1 && {
+        key: 'folder',
+        label: 'Folder',
+        value: selectedFolder,
+        options: folderList.map((f) => ({ value: f, label: f })),
+        onChange: onFolderChange,
+        defaultValue: 'All Videos',
+        selectProps: { components: { SingleValue: MarqueeSingleValue, Option: MarqueeOption } },
+      },
+    {
+      key: 'sort',
+      label: 'Sort by',
+      value: dateSortOrder,
+      options: VIDEO_SORT_OPTIONS,
+      onChange: setDateSortOrder,
+      defaultValue: SORT_OPTIONS[0].value,
+    },
+    authenticated && {
+      key: 'privacy',
+      label: 'Visibility',
+      value: privacyFilter,
+      options: PRIVACY_OPTIONS,
+      onChange: setPrivacyFilter,
+      defaultValue: PRIVACY_OPTIONS[0].value,
+    },
+  ]
 
   return (
     <>
@@ -577,37 +610,54 @@ const Dashboard = ({
       {toolbarTarget &&
         ReactDOM.createPortal(
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
-            {!(editMode && isMdDown) && (
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
-                {showFolderDropdown && folderList.length > 1 && (
-                  <Box sx={{ minWidth: { xs: 100, sm: 150 }, maxWidth: { xs: 130, sm: 200 }, flexShrink: 0 }}>
+            {!(editMode && isMdDown) &&
+              (isMobile ? (
+                <ToolbarFilterMenu filters={mobileFilters} />
+              ) : (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+                  {showFolderDropdown && folderList.length > 1 && (
+                    <Box sx={{ minWidth: 150, maxWidth: 200, flexShrink: 0 }}>
+                      <Select
+                        value={selectedFolder}
+                        options={folderList.map((f) => ({ value: f, label: f }))}
+                        onChange={onFolderChange}
+                        styles={selectFolderTheme}
+                        menuPortalTarget={document.body}
+                        menuPosition="fixed"
+                        blurInputOnSelect
+                        isSearchable={false}
+                        components={{ SingleValue: MarqueeSingleValue, Option: MarqueeOption }}
+                      />
+                    </Box>
+                  )}
+                  <Box sx={{ minWidth: SORT_SELECT_WIDTH }}>
                     <Select
-                      value={selectedFolder}
-                      options={folderList.map((f) => ({ value: f, label: f }))}
-                      onChange={onFolderChange}
+                      value={dateSortOrder}
+                      options={VIDEO_SORT_OPTIONS}
+                      onChange={setDateSortOrder}
                       styles={selectFolderTheme}
                       menuPortalTarget={document.body}
                       menuPosition="fixed"
                       blurInputOnSelect
                       isSearchable={false}
-                      components={{ SingleValue: MarqueeSingleValue, Option: MarqueeOption }}
                     />
                   </Box>
-                )}
-                <Box sx={{ minWidth: { xs: 120, sm: 150 } }}>
-                  <Select
-                    value={dateSortOrder}
-                    options={VIDEO_SORT_OPTIONS}
-                    onChange={setDateSortOrder}
-                    styles={selectFolderTheme}
-                    menuPortalTarget={document.body}
-                    menuPosition="fixed"
-                    blurInputOnSelect
-                    isSearchable={false}
-                  />
+                  {authenticated && (
+                    <Box sx={{ minWidth: PRIVACY_SELECT_WIDTH }}>
+                      <Select
+                        value={privacyFilter}
+                        options={PRIVACY_OPTIONS}
+                        onChange={setPrivacyFilter}
+                        styles={selectFolderTheme}
+                        menuPortalTarget={document.body}
+                        menuPosition="fixed"
+                        blurInputOnSelect
+                        isSearchable={false}
+                      />
+                    </Box>
+                  )}
                 </Box>
-              </Box>
-            )}
+              ))}
             {authenticated && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
                 {!editMode && (

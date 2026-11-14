@@ -58,7 +58,7 @@ const GameSearch = ({
     try {
       // Check if game already exists
       const allGames = (await GameService.getGames()).data
-      let game = allGames.find((g) => g.steamgriddb_id === newValue.id)
+      let game = allGames.find((g) => (newValue.custom ? g.key === newValue.key : g.steamgriddb_id === newValue.id))
       let pendingWarning = null
 
       if (!game) {

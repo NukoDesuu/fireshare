@@ -5,6 +5,7 @@ import secrets
 import shutil
 import time
 from functools import wraps
+from pathlib import Path
 from flask import current_app
 from .. import db, logger
 from ..models import TranscodeJob, Video
@@ -33,6 +34,33 @@ def sanitize_upload_folder(name):
     # the upload folder listing, which skips dotfiles.
     folder = folder.lstrip('.').strip()
     return folder or None
+
+
+def resolve_media_subfolder(root, folder):
+    """Join a client-supplied folder onto a media root without letting it escape.
+
+    The move endpoints accept nested folders, so the single-level
+    sanitize_upload_folder() above is too strict for them; what has to hold is only
+    that the result stays inside the root. Both ways out need closing: pathlib's `/`
+    operator discards the root entirely when the right-hand side is absolute
+    ("/etc"), and a relative "../" walks out of it just as effectively.
+
+    The comparison is deliberately lexical. Resolving symlinks would also reject a
+    folder the operator symlinked into their media directory, which is a supported
+    way to lay a library out, and nothing reachable over the API can create a
+    symlink inside the root for an attacker to aim at.
+
+    Returns (absolute_path, folder_relative_to_root) with the folder normalised, or
+    None when it escapes the root.
+    """
+    if folder is None:
+        return None
+    root_str = os.path.normpath(str(root))
+    candidate = os.path.normpath(os.path.join(root_str, str(folder)))
+    if candidate != root_str and not candidate.startswith(root_str + os.sep):
+        return None
+    relative = os.path.relpath(candidate, root_str)
+    return Path(candidate), ('' if relative == '.' else Path(relative).as_posix())
 
 
 def remove_derived_dir(derived_path, attempts=4, delay=0.25):
@@ -192,6 +220,15 @@ def get_video_path(id, subid=None, quality=None):
         raise Exception(f"No video found for {id}")
     paths = current_app.config['PATHS']
 
+    # The tone-mapped SDR copy stands in for the source the way a crop does. When it
+    # is missing, the crop (if any) is the next best thing.
+    if quality == 'sdr':
+        sdr_path = paths["processed"] / "derived" / id / f"{id}-sdr.mp4"
+        if sdr_path.exists():
+            return str(sdr_path)
+        logger.warning(f"Requested SDR version for video {id} not found, falling back")
+        quality = 'cropped'
+
     # Handle cropped source quality
     if quality == 'cropped':
         cropped_path = paths["processed"] / "derived" / id / f"{id}-cropped.mp4"
@@ -213,3 +250,18 @@ def get_video_path(id, subid=None, quality=None):
     ext = ".mp4" if subid else video.extension
     video_path = paths["processed"] / "video_links" / f"{id}{subid_suffix}{ext}"
     return str(video_path)
+
+
+def viewer_sees_private():
+    """Whether the current requester may see private media in listings.
+
+    This governs *discovery* — feeds, folder and tag listings, game pages, and
+    profiles. Direct access by id is deliberately not gated on it: "private" in
+    Fireshare means link-only, so anyone holding a share link can still open that
+    one item. Without the view_private permission a signed-in account simply sees
+    the same listings an anonymous visitor does.
+    """
+    from flask_login import current_user
+    from .. import permissions as P
+
+    return current_user.is_authenticated and current_user.can(P.VIEW_PRIVATE)

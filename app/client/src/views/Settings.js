@@ -23,6 +23,7 @@ import {
   useTheme,
 } from '@mui/material'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
+import { TONEMAP_LABELS, deviceLabel, OperatorInfo } from '../components/modal/TonemapCompareModal'
 import SaveIcon from '@mui/icons-material/Save'
 import SensorsIcon from '@mui/icons-material/Sensors'
 import RssFeedIcon from '@mui/icons-material/RssFeed'
@@ -30,6 +31,7 @@ import SendIcon from '@mui/icons-material/Send'
 import SportsEsportsIcon from '@mui/icons-material/SportsEsports'
 import CalendarMonthIcon from '@mui/icons-material/CalendarMonth'
 import UpdateIcon from '@mui/icons-material/Update'
+import SyncAltIcon from '@mui/icons-material/SyncAlt'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
 import FolderIcon from '@mui/icons-material/Folder'
 import FolderCopyIcon from '@mui/icons-material/FolderCopy'
@@ -39,11 +41,17 @@ import VisibilityIcon from '@mui/icons-material/Visibility'
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import StopIcon from '@mui/icons-material/Stop'
-import { ConfigService, VideoService, GameService, ImageService } from '../services'
+import { ConfigService, VideoService, GameService, ImageService, LibraryService } from '../services'
 import { setSetting, getSetting } from '../common/utils'
 import LightTooltip from '../components/ui/LightTooltip'
 import GameSearch from '../components/game/GameSearch'
 import SecuritySettings from '../components/settings/SecuritySettings'
+import UploadTokens from '../components/settings/UploadTokens'
+import ChangePassword from '../components/settings/ChangePassword'
+import UserManagement from '../components/settings/UserManagement'
+import SidebarPagesEditor from '../components/settings/SidebarPagesEditor'
+import RelinkMovedFilesDialog from '../components/settings/RelinkMovedFilesDialog'
+import { resolveSidebarPages, sidebarPagesPatch } from '../common/sidebarPages'
 
 import _ from 'lodash'
 import { WarningService, adminSSE } from '../services'
@@ -71,7 +79,32 @@ const jsonPlaceholder = `#Example JSON Data:
   "type": "info" 
 }`
 
-const Settings = () => {
+// Server configuration panes are administrator-only. Folder Rules and Actions
+// follow the permission that governs the routes they drive, so a curator holding
+// manage_games / manage_library can reach them. Security is open to everyone,
+// because that is where any account manages its own password and 2FA.
+const TAB_DEFS = [
+  { key: 'general', label: 'General', mobileLabel: 'Privacy & Upload', admin: true },
+  { key: 'sidebar', label: 'Sidebar', mobileLabel: 'Sidebar', admin: true },
+  { key: 'integrations', label: 'Integrations', mobileLabel: 'Integrations', admin: true },
+  { key: 'transcoding', label: 'Transcoding', mobileLabel: 'Transcoding', admin: true },
+  { key: 'folders', label: 'Folder Rules', mobileLabel: 'Folder Rules', perm: 'manage_games' },
+  // Scan Games is gated on manage_games server-side while the rest of the tab
+  // is manage_library, so either permission reveals the tab and the buttons
+  // inside it are gated individually.
+  { key: 'actions', label: 'Actions', mobileLabel: 'Actions', perm: ['manage_library', 'manage_games'] },
+  { key: 'users', label: 'Users', mobileLabel: 'Users', admin: true },
+  { key: 'security', label: 'Security', mobileLabel: 'Security' },
+]
+
+const missingCountLabel = ({ videos, images }) => {
+  const parts = []
+  if (videos) parts.push(`${videos} ${videos === 1 ? 'video' : 'videos'}`)
+  if (images) parts.push(`${images} ${images === 1 ? 'image' : 'images'}`)
+  return parts.join(' and ')
+}
+
+const Settings = ({ isAdmin, currentUser, can = () => false }) => {
   const theme = useTheme()
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'))
   const demoMode = getSetting('is_demo_user')
@@ -83,7 +116,31 @@ const Settings = () => {
   const [webhookUrl, setWebhookUrl] = React.useState('')
   const [webhookJson, setWebhookJson] = React.useState('') //needed?
   const [showSteamGridKey, setShowSteamGridKey] = React.useState(false)
-  const [activeTab, setActiveTab] = React.useState(0)
+  const [relinkOpen, setRelinkOpen] = React.useState(false)
+  const [missingMedia, setMissingMedia] = React.useState(null)
+  const visibleTabs = React.useMemo(
+    () =>
+      TAB_DEFS.filter((t) => {
+        if (t.admin) return Boolean(isAdmin)
+        if (t.perm) return Boolean(isAdmin) || [].concat(t.perm).some((k) => can(k))
+        return true
+      }),
+    [isAdmin, can],
+  )
+
+  // Keyed rather than indexed: an index would point at a different pane
+  // depending on which tabs this account is allowed to see.
+  const [activeTab, setActiveTab] = React.useState(() => (isAdmin ? 'general' : 'security'))
+
+  // If the visible set changes under us (permissions refreshed), fall back to a
+  // tab that still exists instead of rendering an empty panel.
+  React.useEffect(() => {
+    if (visibleTabs.length && !visibleTabs.some((t) => t.key === activeTab)) {
+      setActiveTab(visibleTabs[0].key)
+    }
+  }, [visibleTabs, activeTab])
+  // What tone map operators this server's ffmpeg can run, for the HDR default select.
+  const [tonemapCaps, setTonemapCaps] = React.useState(null)
   const [transcodingStatus, setTranscodingStatus] = React.useState({
     enabled: false,
     gpu_enabled: false,
@@ -168,19 +225,48 @@ const Settings = () => {
     }
   }
 
+  // Only request what this account is allowed to have: the full config and the
+  // startup warnings are administrator-only, and folder rules follow
+  // manage_games. Asking regardless would just log 403s on every visit for an
+  // account that can only open the Security tab.
+  //
+  // Hoisted out of the effect so they can be its dependencies. They are plain
+  // booleans on purpose: `can` is rebuilt on every AuthWrapper render, so
+  // depending on the function itself would refetch constantly and overwrite
+  // whatever the operator was editing in the form.
+  const canSeeConfig = Boolean(isAdmin)
+  const canSeeFolderRules = Boolean(isAdmin) || can('manage_games')
+  // The Actions buttons answer to two different permissions; showing one the
+  // account does not hold would just render a button that 403s.
+  const canScanLibrary = Boolean(isAdmin) || can('manage_library')
+  const canScanGames = canSeeFolderRules
+
+  // How much the library has lost track of, shown beside the relink action.
+  const refreshMissingMedia = React.useCallback(() => {
+    LibraryService.relinkStatus()
+      .then((res) => setMissingMedia(res.data.missing || null))
+      .catch(() => setMissingMedia(null))
+  }, [])
+  React.useEffect(() => {
+    if (activeTab === 'actions' && canScanLibrary) refreshMissingMedia()
+  }, [activeTab, canScanLibrary, refreshMissingMedia])
+
   React.useEffect(() => {
     async function fetch() {
       try {
-        // Fetch folder rules in parallel with config
         const [conf, rulesRes, imageRulesRes] = await Promise.all([
-          ConfigService.getAdminConfig(),
-          GameService.getFolderRules(),
-          GameService.getImageFolderRules(),
+          canSeeConfig ? ConfigService.getAdminConfig() : Promise.resolve(null),
+          canSeeFolderRules ? GameService.getFolderRules() : Promise.resolve(null),
+          canSeeFolderRules ? GameService.getImageFolderRules() : Promise.resolve(null),
         ])
+        // Folder rules first: a curator can open that tab without being an
+        // administrator, so they must survive the config early-return below.
+        if (rulesRes) setFolderRules(rulesRes.data)
+        if (imageRulesRes) setImageFolderRules(imageRulesRes.data)
+
+        if (!conf) return
         setConfig(conf.data)
         setUpdatedConfig(conf.data)
-        setFolderRules(rulesRes.data)
-        setImageFolderRules(imageRulesRes.data)
         // Set transcoding enabled/gpu from config (only changes on container restart)
         if (conf.data.transcoding_status) {
           setTranscodingStatus((prev) => ({
@@ -196,10 +282,12 @@ const Settings = () => {
       }
     }
     fetch()
-  }, [])
+    // Refetch if this account's access changes while Settings stays mounted:
+    // AuthWrapper rechecks /api/loggedin on a timer and on tab focus.
+  }, [canSeeConfig, canSeeFolderRules])
 
   React.useEffect(() => {
-    if (activeTab === 4) {
+    if (activeTab === 'folders') {
       Promise.all([GameService.getFolderRules(), GameService.getImageFolderRules()])
         .then(([res, imgRes]) => {
           setFolderRules(res.data)
@@ -221,6 +309,13 @@ const Settings = () => {
     return adminSSE.subscribeTranscoding((data) => {
       setTranscodingStatus((prev) => ({ ...prev, is_running: data.is_running }))
     })
+  }, [transcodingStatus.enabled])
+
+  React.useEffect(() => {
+    if (!transcodingStatus.enabled) return
+    VideoService.getTonemapCapabilities()
+      .then((res) => setTonemapCaps(res.data))
+      .catch(() => setTonemapCaps({ operators: [], auto_default: null }))
   }, [transcodingStatus.enabled])
 
   React.useEffect(() => {
@@ -480,7 +575,7 @@ const Settings = () => {
                 href="#steamgrid-settings"
                 onClick={(e) => {
                   e.preventDefault()
-                  setActiveTab(3)
+                  setActiveTab('transcoding')
                   setTimeout(() => {
                     document
                       .getElementById('steamgrid-api-key-field')
@@ -511,13 +606,21 @@ const Settings = () => {
       <SnackbarAlert severity={alert.type} open={alert.open} setOpen={(open) => setAlert({ ...alert, open })}>
         {alert.message}
       </SnackbarAlert>
+      <RelinkMovedFilesDialog
+        open={relinkOpen}
+        onClose={(changed) => {
+          setRelinkOpen(false)
+          if (changed) refreshMissingMedia()
+        }}
+        alertHandler={setAlert}
+      />
       <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, maxHeight: 'calc(100vh - 50px)' }}>
         {/* Mobile: select box at top */}
         {isMobile ? (
           <FormControl fullWidth sx={{ px: 2, pt: 2, pb: 1, flexShrink: 0 }}>
             <NativeSelect
               value={activeTab}
-              onChange={(e) => setActiveTab(Number(e.target.value))}
+              onChange={(e) => setActiveTab(e.target.value)}
               sx={{
                 color: 'white',
                 fontWeight: 600,
@@ -525,13 +628,11 @@ const Settings = () => {
                 '&::before': { borderColor: 'divider' },
               }}
             >
-              <option value={0}>Privacy &amp; Upload</option>
-              <option value={1}>Sidebar</option>
-              <option value={2}>Integrations</option>
-              <option value={3}>Transcoding</option>
-              <option value={4}>Folder Rules</option>
-              <option value={5}>Actions</option>
-              <option value={6}>Security</option>
+              {visibleTabs.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.mobileLabel}
+                </option>
+              ))}
             </NativeSelect>
           </FormControl>
         ) : (
@@ -553,13 +654,9 @@ const Settings = () => {
               },
             }}
           >
-            <Tab label="General" />
-            <Tab label="Sidebar" />
-            <Tab label="Integrations" />
-            <Tab label="Transcoding" />
-            <Tab label="Folder Rules" />
-            <Tab label="Actions" />
-            <Tab label="Security" />
+            {visibleTabs.map((t) => (
+              <Tab key={t.key} value={t.key} label={t.label} />
+            ))}
           </Tabs>
         )}
 
@@ -592,7 +689,7 @@ const Settings = () => {
             {/* Scrollable content area */}
             <Box sx={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
               {/* General Settings */}
-              {activeTab === 0 && (
+              {activeTab === 'general' && (
                 <Stack spacing={2} sx={{ maxWidth: 500, pt: 2 }}>
                   <Box>
                     <LightTooltip
@@ -757,78 +854,18 @@ const Settings = () => {
               )}
 
               {/* Sidebar */}
-              {activeTab === 1 && (
+              {activeTab === 'sidebar' && (
                 <Stack spacing={2} sx={{ maxWidth: 500 }}>
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={updatedConfig.ui_config?.show_videos !== false}
-                        onChange={(e) =>
-                          setUpdatedConfig((prev) => ({
-                            ...prev,
-                            ui_config: { ...prev.ui_config, show_videos: e.target.checked },
-                          }))
-                        }
-                      />
+                  <SidebarPagesEditor
+                    pages={resolveSidebarPages(updatedConfig.ui_config)}
+                    onChange={(pages) =>
+                      setUpdatedConfig((prev) => ({
+                        ...prev,
+                        ui_config: { ...prev.ui_config, ...sidebarPagesPatch(pages) },
+                      }))
                     }
-                    label="Videos"
                   />
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={updatedConfig.ui_config?.show_images !== false}
-                        onChange={(e) =>
-                          setUpdatedConfig((prev) => ({
-                            ...prev,
-                            ui_config: { ...prev.ui_config, show_images: e.target.checked },
-                          }))
-                        }
-                      />
-                    }
-                    label="Images"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={updatedConfig.ui_config?.show_games !== false}
-                        onChange={(e) =>
-                          setUpdatedConfig((prev) => ({
-                            ...prev,
-                            ui_config: { ...prev.ui_config, show_games: e.target.checked },
-                          }))
-                        }
-                      />
-                    }
-                    label="Games"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={updatedConfig.ui_config?.show_tags !== false}
-                        onChange={(e) =>
-                          setUpdatedConfig((prev) => ({
-                            ...prev,
-                            ui_config: { ...prev.ui_config, show_tags: e.target.checked },
-                          }))
-                        }
-                      />
-                    }
-                    label="Tags"
-                  />
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        checked={updatedConfig.ui_config?.show_folders !== false}
-                        onChange={(e) =>
-                          setUpdatedConfig((prev) => ({
-                            ...prev,
-                            ui_config: { ...prev.ui_config, show_folders: e.target.checked },
-                          }))
-                        }
-                      />
-                    }
-                    label="Folders"
-                  />
+                  <Divider sx={{ my: 1 }} />
                   <FormControlLabel
                     control={
                       <Checkbox
@@ -847,7 +884,7 @@ const Settings = () => {
               )}
 
               {/* Integrations */}
-              {activeTab === 2 && (
+              {activeTab === 'integrations' && (
                 <Stack spacing={2} sx={{ maxWidth: 500, pt: 2 }}>
                   <header>Notifications</header>
                   <TextField
@@ -976,6 +1013,30 @@ const Settings = () => {
                     Test Webhook
                   </Button>
 
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        size="small"
+                        checked={updatedConfig.integrations?.webhook_wait_for_transcodes === true}
+                        disabled={!transcodingStatus.enabled}
+                        onChange={(e) =>
+                          setUpdatedConfig((prev) => ({
+                            ...prev,
+                            integrations: { ...prev.integrations, webhook_wait_for_transcodes: e.target.checked },
+                          }))
+                        }
+                      />
+                    }
+                    label="Wait for transcodes to finish"
+                  />
+                  <Typography variant="caption" sx={{ color: 'text.secondary', mt: -1 }}>
+                    {!transcodingStatus.enabled
+                      ? 'Transcoding is off on this server, so notifications go out as soon as a video is added.'
+                      : updatedConfig.transcoding?.auto_transcode === false
+                        ? 'Automatic transcoding is off, so notifications go out as soon as a video is added.'
+                        : 'Hold the notification for a new video until its lower qualities are ready, so the link plays smoothly for everyone who opens it right away.'}
+                  </Typography>
+
                   <Divider />
 
                   <header>Game Tagging</header>
@@ -1057,7 +1118,7 @@ const Settings = () => {
               )}
 
               {/* Transcoding */}
-              {activeTab === 3 && (
+              {activeTab === 'transcoding' && (
                 <Stack spacing={2} sx={{ maxWidth: 500, pt: 2 }}>
                   <Typography variant="body2" color="text.secondary">
                     Transcoding will convert your videos to multiple quality levels to allow for additional quality
@@ -1158,6 +1219,64 @@ const Settings = () => {
                         }
                         label="Automatically transcode new videos"
                       />
+                      <FormControl fullWidth size="small">
+                        <InputLabel variant="standard" htmlFor="tonemap-default">
+                          HDR Tone Map
+                        </InputLabel>
+                        <NativeSelect
+                          value={updatedConfig.transcoding?.tonemap_default || 'auto'}
+                          inputProps={{ id: 'tonemap-default' }}
+                          onChange={(e) =>
+                            setUpdatedConfig((prev) => ({
+                              ...prev,
+                              transcoding: { ...prev.transcoding, tonemap_default: e.target.value },
+                            }))
+                          }
+                        >
+                          <option value="auto">
+                            Auto{tonemapCaps ? ` (${tonemapCaps.auto_default || 'none available'})` : ''}
+                          </option>
+                          {(tonemapCaps?.operators || []).map((op) => (
+                            <option key={op.id} value={op.id} disabled={!op.available}>
+                              {TONEMAP_LABELS[op.id] || op.id}
+                              {deviceLabel(op) ? ` · ${deviceLabel(op)}` : ''}
+                              {op.note ? ` – ${op.note}` : ''}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormControl>
+                      <Typography
+                        variant="caption"
+                        sx={{ color: 'text.secondary', mt: -1, display: 'flex', alignItems: 'center', gap: 0.5 }}
+                      >
+                        <span>
+                          The operator used when an HDR video is converted to SDR. Auto picks bt.2390 on a GPU and hable
+                          otherwise. Each video can still be compared and changed from its editor.
+                        </span>
+                        <OperatorInfo
+                          operator={
+                            updatedConfig.transcoding?.tonemap_default &&
+                            updatedConfig.transcoding.tonemap_default !== 'auto'
+                              ? updatedConfig.transcoding.tonemap_default
+                              : tonemapCaps?.auto_default
+                          }
+                        />
+                      </Typography>
+                      <FormControlLabel
+                        control={
+                          <Checkbox
+                            size="small"
+                            checked={updatedConfig.transcoding?.auto_tonemap === true}
+                            onChange={(e) =>
+                              setUpdatedConfig((prev) => ({
+                                ...prev,
+                                transcoding: { ...prev.transcoding, auto_tonemap: e.target.checked },
+                              }))
+                            }
+                          />
+                        }
+                        label="Automatically tone map HDR videos to SDR"
+                      />
                       <Box sx={{ display: 'flex', gap: 1 }}>
                         {!transcodingStatus.is_running ? (
                           <Button
@@ -1207,7 +1326,7 @@ const Settings = () => {
               )}
 
               {/* Folder Rules */}
-              {activeTab === 4 && (
+              {activeTab === 'folders' && (
                 <Stack spacing={2} sx={{ maxWidth: 500, mt: -1 }}>
                   <Tabs
                     value={folderSubTab}
@@ -1481,8 +1600,10 @@ const Settings = () => {
               )}
 
               {/* Actions */}
-              {activeTab === 5 && (
+              {activeTab === 'actions' && (
                 <Stack spacing={2} sx={{ maxWidth: 500, pt: 2 }}>
+                  {canScanLibrary && (
+                    <>
                   <Button
                     variant="contained"
                     startIcon={<SensorsIcon />}
@@ -1501,6 +1622,9 @@ const Settings = () => {
                   >
                     Scan for New Images
                   </Button>
+                    </>
+                  )}
+                  {canScanGames && (
                   <Button
                     variant="contained"
                     startIcon={<SportsEsportsIcon />}
@@ -1510,6 +1634,9 @@ const Settings = () => {
                   >
                     Scan for Missing Games
                   </Button>
+                  )}
+                  {canScanLibrary && (
+                    <>
                   <Button
                     variant="contained"
                     startIcon={<CalendarMonthIcon />}
@@ -1537,15 +1664,61 @@ const Settings = () => {
                   >
                     Rescan Image / Video Dates
                   </Button>
+                    </>
+                  )}
+                  {canScanLibrary && (
+                    <>
+                      <Divider sx={{ width: '100%', maxWidth: 400, my: 1 }} />
+                      <Button
+                        variant="outlined"
+                        startIcon={<SyncAltIcon />}
+                        onClick={() => setRelinkOpen(true)}
+                        size="large"
+                        sx={{ width: '100%', maxWidth: 400 }}
+                      >
+                        Find Moved Files
+                      </Button>
+                      <Typography sx={{ fontSize: 13, color: '#B2BAC2', maxWidth: 400, lineHeight: 1.5 }}>
+                        {missingMedia && missingMedia.videos + missingMedia.images > 0 ? (
+                          <>
+                            <Box component="span" sx={{ color: 'white', fontWeight: 600 }}>
+                              {missingCountLabel(missingMedia)}
+                            </Box>{' '}
+                            {missingMedia.videos + missingMedia.images === 1 ? 'is' : 'are'} missing from{' '}
+                            {missingMedia.videos + missingMedia.images === 1 ? 'its' : 'their'} last known location.
+                            This hashes every file that is not indexed where it sits to find where they went.
+                          </>
+                        ) : (
+                          'Finds videos and images that were moved on disk outside Fireshare and points their records at the new location. Nothing is currently missing.'
+                        )}
+                      </Typography>
+                    </>
+                  )}
                 </Stack>
               )}
 
               {/* Security */}
-              {activeTab === 6 && <SecuritySettings />}
+              {activeTab === 'users' && <UserManagement />}
+
+              {activeTab === 'security' && (
+                <Stack spacing={4} sx={{ pt: 1 }}>
+                  <ChangePassword />
+                  <Divider />
+                  <SecuritySettings />
+                  {/* Only an account that may upload has anything to mint a token for;
+                      the routes behind this pane enforce the same permission. */}
+                  {(isAdmin || can('upload')) && (
+                    <>
+                      <Divider />
+                      <UploadTokens />
+                    </>
+                  )}
+                </Stack>
+              )}
             </Box>
 
             {/* Save button pinned to bottom */}
-            {activeTab !== 4 && activeTab !== 5 && activeTab !== 6 && (
+            {activeTab !== 'folders' && activeTab !== 'actions' && activeTab !== 'security' && activeTab !== 'users' && (
               <Box sx={{ pt: 2, maxWidth: 500, flexShrink: 0 }}>
                 <Divider sx={{ mb: 2 }} />
                 <Tooltip title={demoMode ? 'Settings cannot be changed in demo mode' : ''} placement="top">

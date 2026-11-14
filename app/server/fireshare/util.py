@@ -1,9 +1,16 @@
 import os
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 import json
 import subprocess as sp
 import xxhash
 from fireshare import logger
+from fireshare.constants import TONEMAP_OPERATORS, TONEMAP_PLACEBO_ONLY, TONEMAP_OFF  # noqa: F401 (re-exported)
 import time
 import glob
 import shutil
@@ -89,6 +96,72 @@ def remove_lock(path: Path, filename: str = "fireshare.lock"):
         os.remove(lockfile)
 
 
+_VIDEO_LOCK_DIR = Path(tempfile.gettempdir()) / "fireshare-video-locks"
+
+def _open_video_lock_file(video_id):
+    # The web process and a `fireshare` command run by hand through `docker exec` are
+    # different users, so the directory is left open to everyone, like /tmp itself.
+    try:
+        _VIDEO_LOCK_DIR.mkdir()
+        os.chmod(_VIDEO_LOCK_DIR, 0o1777)
+    except FileExistsError:
+        pass
+    path = _VIDEO_LOCK_DIR / f"{video_id}.lock"
+    # Read-only is enough for flock. O_CREAT only ever runs with O_EXCL, because Linux
+    # refuses O_CREAT on another user's file in a sticky directory (protected_regular).
+    try:
+        return os.open(path, os.O_RDWR if os.name == 'nt' else os.O_RDONLY)
+    except FileNotFoundError:
+        pass
+    try:
+        return os.open(path, (os.O_RDWR if os.name == 'nt' else os.O_RDONLY) | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return os.open(path, os.O_RDWR if os.name == 'nt' else os.O_RDONLY)
+
+@contextmanager
+def video_lock(video_id, wait=True):
+    """
+    Hold the lock on one video's crop and transcodes for the length of the block.
+
+    Saving a crop rebuilds them in a thread of the web process while the scheduled
+    scan transcodes in a process of its own, and the two used to write the same files
+    at once. Yields True once the lock is held, or False straight away when wait is
+    False and someone else holds it. flock is released by the kernel when its holder
+    exits, so a crash can never leave a video locked. The files live in the local
+    temp dir because every process that takes the lock runs in the same container.
+    """
+    try:
+        fd = _open_video_lock_file(video_id)
+    except OSError as ex:
+        logger.warning(f"Could not open the lock for video {video_id}, continuing without it: {ex}")
+        yield True
+        return
+    try:
+        try:
+            if os.name == 'nt':
+                # Lock the first byte; Windows permits a range beyond EOF.
+                # Retry only contention, matching flock's blocking behavior.
+                while True:
+                    try:
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as ex:
+                        if ex.errno not in (13, 36):
+                            raise
+                        if not wait:
+                            raise BlockingIOError() from ex
+                        time.sleep(0.05)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held = False
+        else:
+            held = True
+        yield held
+    finally:
+        os.close(fd)  # releases the lock
+
+
 # Transcoding status file functions
 TRANSCODING_STATUS_FILE = "transcoding_status.json"
 
@@ -164,6 +237,15 @@ def clear_transcoding_status(data_path: Path):
         except Exception as e:
             logger.warning(f"Failed to remove transcoding status file: {e}")
 
+def clear_transcoding_status_if_mine(data_path: Path):
+    """
+    Removes the status file only when this process wrote it last. An editor's rebuild
+    thread reports through the same file as the scheduled scan, which runs in its own
+    process; whichever finishes first must not wipe the other's progress.
+    """
+    if read_transcoding_status(data_path).get('pid') == os.getpid():
+        clear_transcoding_status(data_path)
+
 
 def video_id(path: Path, mb=16):
     """
@@ -201,6 +283,26 @@ def get_video_duration(path):
             return float(data['format']['duration'])
     except Exception as ex:
         logger.debug(f'Could not extract video duration: {ex}')
+    return None
+
+def get_video_framerate(path):
+    """
+    Get the average frame rate of a video file's first video stream.
+
+    Returns:
+        float: Frames per second, or None if unable to determine
+    """
+    try:
+        cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-select_streams', 'v:0',
+               '-show_entries', 'stream=avg_frame_rate,r_frame_rate', str(path)]
+        logger.debug(f"$ {' '.join(cmd)}")
+        stream = json.loads(sp.check_output(cmd).decode('utf-8'))['streams'][0]
+        for key in ('avg_frame_rate', 'r_frame_rate'):
+            num, _, den = stream.get(key, '').partition('/')
+            if num and den and float(den) > 0 and float(num) > 0:
+                return float(num) / float(den)
+    except Exception as ex:
+        logger.debug(f'Could not extract video frame rate: {ex}')
     return None
 
 def validate_video_file(path, timeout=30):
@@ -389,17 +491,24 @@ def create_video_crop(source_path, out_path, start_time=None, end_time=None):
     Uses -c copy (no re-encode) so this is fast even for large files.
     Returns True on success, False on failure.
     """
+    out_path = Path(out_path)
+    # Written beside the final path and renamed in on success. nginx serves the crop in
+    # place of the original as soon as it exists, and +faststart rewrites the whole file
+    # in a second pass, so a crop still being written must never appear under its name.
+    tmp_path = out_path.parent / (out_path.stem + '.tmp.mp4')
     cmd = ['ffmpeg', '-y']
     if start_time:
         cmd += ['-ss', str(start_time)]
     if end_time:
         cmd += ['-to', str(end_time)]
-    cmd += ['-i', str(source_path), '-c', 'copy', '-movflags', '+faststart', str(out_path)]
+    cmd += ['-i', str(source_path), '-c', 'copy', '-movflags', '+faststart', str(tmp_path)]
     logger.debug(f"$ {' '.join(cmd)}")
     result = sp.call(cmd)
     if result == 0:
+        os.replace(tmp_path, out_path)
         logger.info(f'Created crop {str(out_path)} (start={start_time}, end={end_time})')
     else:
+        tmp_path.unlink(missing_ok=True)
         logger.error(f'Failed to create crop {str(out_path)} (exit code {result})')
     return result == 0
 
@@ -428,21 +537,59 @@ def create_audio_extract(source_path, out_path):
     return result == 0
 
 
+def thumbnail_skip_fraction(setting):
+    """THUMBNAIL_VIDEO_LOCATION as a fraction of the duration: a percentage from 1 to 100, else 0."""
+    skip = setting or 0
+    return skip / 100 if 0 < skip <= 100 else 0
+
+
+def playback_source(video_info, processed_root):
+    """The file a video plays from, and its length in seconds.
+
+    The SDR copy where one exists, else the crop, else the original. Posters and hover
+    previews are taken from this, so a tone-mapped or cropped video's thumbnail shows
+    what plays rather than the washed-out HDR source or the uncut file.
+    """
+    processed_root = Path(processed_root)
+    video_id = video_info.video_id
+    derived = processed_root / "derived" / video_id
+    path = processed_root / "video_links" / f"{video_id}{video_info.video.extension}"
+    duration = video_info.duration or 0
+    cropped = derived / f"{video_id}-cropped.mp4"
+    if video_info.has_crop and cropped.exists():
+        path = cropped
+        end = video_info.end_time if video_info.end_time is not None else duration
+        duration = max(end - (video_info.start_time or 0), 0)
+    sdr = derived / f"{video_id}-sdr.mp4"
+    if video_info.has_sdr and sdr.exists():
+        path = sdr  # cut from the crop when there is one, so the length stands
+    return path, duration
+
+
 def create_poster(video_path, out_path, second=0):
     s = time.time()
+    out_path = Path(out_path)
+    # Rendered beside the final path and renamed in, so a request for the poster never
+    # reads one ffmpeg is still writing, and a failed attempt leaves the old one in place.
+    tmp_path = out_path.parent / (out_path.stem + '.tmp' + out_path.suffix)
     # -ss before -i uses fast keyframe seek, reliable even for large high-bitrate files
-    cmd = ['ffmpeg', '-v', 'quiet', '-y', '-ss', str(second), '-i', str(video_path), '-vframes', '1', '-vf', 'scale=iw:ih:force_original_aspect_ratio=decrease', str(out_path)]
+    # -threads 1 for the same reason as render_tonemap_preview: FFmpeg 6.1.0 can abort
+    # when a one-frame limit stops a threaded decode of a stream-copied file.
+    cmd = ['ffmpeg', '-v', 'quiet', '-y', '-threads', '1', '-ss', str(second), '-i', str(video_path), '-vframes', '1', '-vf', 'scale=iw:ih:force_original_aspect_ratio=decrease', str(tmp_path)]
     logger.debug(f"$ {' '.join(cmd)}")
     ret = sp.call(cmd)
     e = time.time()
-    out_path = Path(out_path)
-    success = ret == 0 and out_path.exists() and out_path.stat().st_size > 0
+    success = ret == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0
     if not success and second != 0:
         # Fall back to first frame if the seek position failed
         logger.warning(f"Poster generation failed at {second}s (exit {ret}), retrying with first frame")
         cmd[3] = '0'
         ret = sp.call(cmd)
-        success = ret == 0 and out_path.exists() and out_path.stat().st_size > 0
+        success = ret == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0
+    if success:
+        os.replace(tmp_path, out_path)
+    else:
+        tmp_path.unlink(missing_ok=True)
     logger.debug(f'Generated poster {str(out_path)} in {e-s}s (success={success})')
     return success
 
@@ -563,9 +710,18 @@ def diagnose_nvenc_setup():
         'nvidia_smi_available': False,
         'libnvidia_encode_found': False,
         'library_paths': [],
-        'ffmpeg_has_nvenc': False
+        'ffmpeg_has_nvenc': False,
+        'driver_capabilities': os.environ.get('NVIDIA_DRIVER_CAPABILITIES', ''),
+        'driver_capabilities_has_video': False,
     }
     
+    # The NVIDIA Container Toolkit only mounts libnvidia-encode.so.1 (NVENC) when the
+    # 'video' driver capability is requested, or when the value is 'all'. An unset
+    # variable falls back to the toolkit default of 'utility,compute', which has no video.
+    caps = {c.strip() for c in diagnostics['driver_capabilities'].split(',') if c.strip()}
+    diagnostics['driver_capabilities_has_video'] = bool(caps & {'all', 'video'})
+    logger.debug(f"NVIDIA_DRIVER_CAPABILITIES: {diagnostics['driver_capabilities'] or '(unset)'}")
+
     # Check if nvidia-smi is available
     try:
         result = sp.run(['nvidia-smi'], capture_output=True, timeout=5)
@@ -655,6 +811,353 @@ def check_nvenc_available(encoder=None):
 
 
 
+# ---------------------------------------------------------------------------
+# HDR detection and HDR -> SDR tone mapping
+# ---------------------------------------------------------------------------
+
+# ffprobe's names for the HDR transfer functions: PQ (HDR10) and HLG.
+HDR_TRANSFERS = ('smpte2084', 'arib-std-b67')
+
+# Vulkan devices that are really the CPU. libplacebo runs on them, but many times slower
+# than the zscale chain, so they do not make bt2390 the automatic default.
+_SOFTWARE_VULKAN_DEVICES = ('llvmpipe', 'lavapipe', 'swiftshader')
+
+
+def _stream_bit_depth(stream):
+    match = re.search(r'p(\d+)(le|be)?$', stream.get('pix_fmt') or '')
+    return int(match.group(1)) if match else 8
+
+
+def is_hdr_stream(stream):
+    """Whether an ffprobe video stream is HDR, from its colour tags.
+
+    PQ and HLG are HDR by definition. A 10-bit BT.2020 stream with no transfer tag at
+    all is, in practice, an HDR capture that lost its metadata; it is flagged too, and
+    the tone map then assumes PQ (see `stream_needs_pq_assumed`).
+    """
+    if not stream:
+        return False
+    transfer = (stream.get('color_transfer') or '').lower()
+    if transfer in HDR_TRANSFERS:
+        return True
+    if transfer and transfer != 'unknown':
+        return False
+    primaries = (stream.get('color_primaries') or '').lower()
+    return primaries == 'bt2020' and _stream_bit_depth(stream) >= 10
+
+
+def stream_needs_pq_assumed(stream):
+    """An HDR stream with no transfer tag, which the tone map has to treat as PQ."""
+    transfer = (stream.get('color_transfer') or '').lower() if stream else ''
+    return is_hdr_stream(stream) and transfer not in HDR_TRANSFERS
+
+
+# libplacebo's names for the curves, where they differ from the ids.
+_PLACEBO_CURVES = {'bt2390': 'bt.2390', 'bt2446a': 'bt.2446a'}
+
+
+def tonemap_device(operator):
+    """'gpu' or 'cpu': where `operator` would run here. The libplacebo-only curves run
+    wherever libplacebo does; the other curves go through libplacebo as well when it
+    has a real GPU, and through zscale + the built-in tonemap filter (CPU) otherwise."""
+    if operator in TONEMAP_PLACEBO_ONLY:
+        return 'gpu' if vulkan_device() == 'hardware' else 'cpu'
+    return 'gpu' if 'libplacebo' in ffmpeg_filters() and vulkan_device() == 'hardware' else 'cpu'
+
+
+def _uses_libplacebo(operator):
+    return operator in TONEMAP_PLACEBO_ONLY or tonemap_device(operator) == 'gpu'
+
+
+def tonemap_filter(operator, assume_pq=False):
+    """The ffmpeg input arguments and video filter that turn HDR frames into BT.709 SDR.
+
+    Both chains end in 8-bit 4:2:0 limited range tagged BT.709, which every encoder the
+    transcodes use accepts. Returns (input_args, filter).
+    """
+    if operator not in TONEMAP_OPERATORS:
+        raise ValueError(f"Unknown tone map operator: {operator}")
+    # A stream with no transfer tag is treated as HDR10. The tags are set on the decoded
+    # frames so the conversion reads them; the file is not touched.
+    prefix = 'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,' if assume_pq else ''
+    if _uses_libplacebo(operator):
+        curve = _PLACEBO_CURVES.get(operator, operator)
+        vf = (f"{prefix}format=yuv420p10le,hwupload,"
+              f"libplacebo=tonemapping={curve}:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,"
+              "hwdownload,format=yuv420p")
+        return vulkan_device_args(), vf
+    # PQ/HLG to linear light with 100 nits at 1.0, float RGB in BT.709 primaries, the
+    # curve, then back to BT.709 gamma. desat=0 keeps bright colours from greying out.
+    vf = (f"{prefix}zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+          f"tonemap=tonemap={operator}:desat=0,"
+          "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    return [], vf
+
+
+_ffmpeg_filters_cache = None
+# ('checked', kind, name, index) once probed: kind is 'hardware', 'software' or None,
+# index the loader-order device to pass to ffmpeg when the GPU is not the first one.
+_vulkan_device_cache = ('unchecked', None, None, None)
+_VULKAN_ICD_DIRS = ('/etc/vulkan/icd.d', '/usr/share/vulkan/icd.d')
+
+
+def ffmpeg_filters():
+    """The names of the filters this ffmpeg build has. Cached for the process."""
+    global _ffmpeg_filters_cache
+    if _ffmpeg_filters_cache is None:
+        names = set()
+        try:
+            result = sp.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True, timeout=30)
+            for line in result.stdout.splitlines():
+                parts = line.split()
+                # " .S. tonemap  V->V  Conversion to/from different dynamic ranges."
+                if len(parts) >= 3 and '->' in parts[2]:
+                    names.add(parts[1])
+        except (OSError, sp.SubprocessError) as ex:
+            logger.warning(f"Could not list ffmpeg filters: {ex}")
+        _ffmpeg_filters_cache = names
+    return _ffmpeg_filters_cache
+
+
+def _is_software_vulkan(name):
+    return any(m in name.lower() for m in _SOFTWARE_VULKAN_DEVICES)
+
+
+def _probe_vulkan(index=None):
+    """Bring up Vulkan device `index` (loader order; None for the loader's first) in
+    ffmpeg. Returns (device name or None, loader error lines)."""
+    device = f'vulkan=vk:{index}' if index is not None else 'vulkan=vk'
+    cmd = ['ffmpeg', '-hide_banner', '-v', 'verbose', '-init_hw_device', device, '-filter_hw_device', 'vk',
+           '-f', 'lavfi', '-i', 'color=black:s=64x64:d=1:r=1',
+           '-vf', 'format=yuv420p,hwupload,hwdownload,format=yuv420p', '-frames:v', '1', '-f', 'null', '-']
+    # The loader says why a driver it found could not be used (a missing library, most
+    # often); that is the one line worth having when the GPU is not picked up.
+    env = dict(os.environ, VK_LOADER_DEBUG='error')
+    try:
+        result = sp.run(cmd, capture_output=True, text=True, timeout=60, env=env)
+    except (OSError, sp.SubprocessError) as ex:
+        return None, [str(ex)]
+    # e.g. "ERROR: libGLdispatch.so.0: cannot open shared object file", once per attempt.
+    errors = list(dict.fromkeys(line.strip() for line in result.stderr.splitlines() if line.startswith('ERROR')))
+    if result.returncode != 0:
+        return None, errors or [result.stderr.strip()[-300:]]
+    match = re.search(r'Using device:\s*(.+)', result.stderr)
+    return (match.group(1).strip() if match else 'unnamed'), errors
+
+
+def _vulkan_icd_manifests():
+    """The driver manifests the Vulkan loader will find, as 'dir/name' strings."""
+    found = []
+    for d in _VULKAN_ICD_DIRS:
+        try:
+            found.extend(os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith('.json'))
+        except OSError:
+            continue
+    return found
+
+
+_nvidia_driver_cache = None
+
+
+def _nvidia_driver_present():
+    """Whether the NVIDIA Vulkan driver library is in this container, i.e. the container
+    toolkit mounted the driver for the graphics capability. The manifest that names it
+    ships with the image, so it says nothing on its own."""
+    global _nvidia_driver_cache
+    if _nvidia_driver_cache is None:
+        try:
+            result = sp.run(['ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+            _nvidia_driver_cache = 'libGLX_nvidia.so.0' in result.stdout
+        except (OSError, sp.SubprocessError):
+            _nvidia_driver_cache = False
+    return _nvidia_driver_cache
+
+
+def vulkan_device():
+    """'hardware', 'software' or None: what libplacebo would run on here. Cached.
+
+    The loader lists devices in its own order, so when the first is a software one the
+    next few are tried and a GPU among them is remembered by index for the filter.
+    """
+    global _vulkan_device_cache
+    if _vulkan_device_cache[0] == 'unchecked':
+        kind, index = None, None
+        name, errors = _probe_vulkan()
+        if name and _is_software_vulkan(name):
+            for candidate in range(1, 4):
+                other, _ = _probe_vulkan(candidate)
+                if not other:
+                    break
+                if not _is_software_vulkan(other):
+                    name, index = other, candidate
+                    break
+        manifests = _vulkan_icd_manifests()
+        if name:
+            # Unknown names are treated as software: the only cost is that bt2390
+            # is not picked automatically.
+            kind = 'software' if _is_software_vulkan(name) else 'hardware'
+            logger.info(f"Vulkan device for tone mapping: {name} ({kind}{f', device {index}' if index else ''}); "
+                        f"driver manifests: {', '.join(manifests) or 'none'}")
+        else:
+            logger.info(f"No usable Vulkan device for tone mapping: {' | '.join(errors)[-300:]}; "
+                        f"driver manifests: {', '.join(manifests) or 'none'}")
+        if kind != 'hardware':
+            if _nvidia_driver_present():
+                logger.warning("The NVIDIA Vulkan driver is in this container but the GPU was not picked up; "
+                               "the loader said: " + (' | '.join(errors) or 'nothing'))
+            elif any(c in os.environ.get('NVIDIA_DRIVER_CAPABILITIES', '') for c in ('graphics', 'all')):
+                logger.warning("NVIDIA_DRIVER_CAPABILITIES asks for graphics, but no NVIDIA driver libraries were "
+                               "mounted into this container (libGLX_nvidia.so.0 is missing); is the GPU exposed "
+                               "with --gpus or the nvidia runtime?")
+        _vulkan_device_cache = ('checked', kind, name, index)
+    return _vulkan_device_cache[1]
+
+
+def vulkan_device_args():
+    """The ffmpeg input arguments that put libplacebo on the device vulkan_device() chose."""
+    vulkan_device()
+    index = _vulkan_device_cache[3]
+    device = f'vulkan=vk:{index}' if index is not None else 'vulkan=vk'
+    return ['-init_hw_device', device, '-filter_hw_device', 'vk']
+
+
+def tonemap_capabilities():
+    """Which operators this ffmpeg build can run, and what `auto` resolves to."""
+    filters = ffmpeg_filters()
+    cpu_ok = 'zscale' in filters and 'tonemap' in filters
+    has_placebo = 'libplacebo' in filters
+    vulkan = vulkan_device() if has_placebo else None
+    operators = []
+    for op in TONEMAP_OPERATORS:
+        # device says where the work runs ('gpu' or 'cpu', None when the operator is
+        # unavailable); note is the explanation the UI shows next to it, when any.
+        if op in TONEMAP_PLACEBO_ONLY:
+            if not has_placebo:
+                available, device, note = False, None, 'ffmpeg was built without libplacebo'
+            elif vulkan is None:
+                available, device, note = False, None, 'no Vulkan device: install a Vulkan driver (mesa-vulkan-drivers) or expose the GPU'
+            elif vulkan == 'hardware':
+                available, device, note = True, 'gpu', None
+            elif _nvidia_driver_present():
+                available, device, note = True, 'cpu', ('software Vulkan: the NVIDIA driver is in the container but the '
+                                                        'GPU was not picked up, see the server log')
+            else:
+                caps_env = os.environ.get('NVIDIA_DRIVER_CAPABILITIES', '')
+                hint = ('' if any(c in caps_env for c in ('graphics', 'all'))
+                        else '; add graphics to NVIDIA_DRIVER_CAPABILITIES for the GPU')
+                available, device, note = True, 'cpu', f'software Vulkan, several times slower than hable{hint}'
+        elif has_placebo and vulkan == 'hardware':
+            # libplacebo has these curves too, and runs them on the GPU.
+            available, device, note = True, 'gpu', None
+        elif cpu_ok:
+            # zscale and the built-in tonemap filter are CPU filters whatever the host has.
+            available, device, note = True, 'cpu', None
+        else:
+            available, device, note = False, None, 'ffmpeg was built without libzimg (zscale)'
+        operators.append({'id': op, 'available': available, 'device': device, 'note': note})
+    caps = {'operators': operators, 'vulkan': vulkan}
+    caps['auto_default'] = resolve_tonemap_default('auto', caps)
+    return caps
+
+
+def resolve_tonemap_default(configured, caps=None):
+    """The operator `auto` (or an unavailable explicit choice) falls back to.
+
+    bt2390 when it runs on a real GPU, otherwise hable, which is the best of the CPU
+    curves and runs everywhere libzimg does. None when the build cannot tone map.
+    """
+    caps = caps or tonemap_capabilities()
+    available = [o['id'] for o in caps['operators'] if o['available']]
+    if configured and configured != 'auto' and configured in available:
+        return configured
+    if 'bt2390' in available and caps.get('vulkan') == 'hardware':
+        return 'bt2390'
+    for op in ('hable', 'bt2390', 'spline', 'bt2446a', 'mobius', 'reinhard'):
+        if op in available:
+            return op
+    return None
+
+
+def sdr_failure_message(failure_reason):
+    """What the editor is shown when an SDR copy could not be made."""
+    if failure_reason == 'corruption':
+        return 'The video could not be read'
+    return 'No encoder could make the SDR copy; see the server log'
+
+
+# What the SDR copy is tagged as, so players read it as ordinary BT.709 video.
+_SDR_OUTPUT_ARGS = ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709']
+
+
+def create_sdr_video(video_path, out_path, operator, use_gpu=False, encoder_preference='auto', data_path=None, assume_pq=False):
+    """Tone map an HDR video into an SDR copy at its own resolution.
+
+    Encodes with the same encoder chain as the transcodes, so the result plays wherever
+    they do. Returns (success, failure_reason) exactly like transcode_video_quality.
+    """
+    input_args, vf = tonemap_filter(operator, assume_pq)
+    # The encoders want even dimensions; a source with an odd edge loses one line.
+    vf += ',scale=trunc(iw/2)*2:trunc(ih/2)*2'
+    return transcode_video_quality(
+        video_path, out_path, None, use_gpu, None, encoder_preference, data_path=data_path,
+        video_filter=vf, input_args=input_args, output_args=_SDR_OUTPUT_ARGS, label=f'SDR ({operator})',
+    )
+
+
+def render_tonemap_preview(video_path, seconds, operator, out_dir, width=1280, zoom=(900, 540), assume_pq=False):
+    """One frame of video_path at `seconds`, tone mapped with `operator` (or left as
+    stored when operator is None), as two WebP files in out_dir: the frame scaled to
+    `width`, and a centre crop of `zoom` size at native pixels. Returns their paths, or
+    None when ffmpeg failed.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{seconds:.1f}-{operator or 'as_stored'}" + (f"-{tonemap_device(operator)}" if operator else '')
+    tile, crop = out_dir / f"{name}.webp", out_dir / f"{name}-zoom.webp"
+    if tile.exists() and crop.exists():
+        return tile, crop
+    if operator:
+        input_args, vf = tonemap_filter(operator, assume_pq)
+    else:
+        input_args, vf = [], 'format=yuv420p'
+    zw, zh = zoom
+    graph = (f"[0:v]{vf},split[a][b];[a]scale={width}:-2[tile];"
+             f"[b]crop=min(iw\\,{zw}):min(ih\\,{zh}):(iw-ow)/2:(ih-oh)/2[zoom]")
+    tile_tmp, crop_tmp = out_dir / f"{name}.tmp.webp", out_dir / f"{name}-zoom.tmp.webp"
+    # -threads 1: FFmpeg 6.1.0 aborts on an assertion when a frame limit stops a
+    # frame-threaded decode of a stream-copied file (which is what a crop is); a
+    # single frame does not need the threads anyway.
+    cmd = ['ffmpeg', '-v', 'error', '-y', '-threads', '1', *input_args, '-ss', f'{seconds:.3f}', '-i', str(video_path),
+           '-filter_complex', graph,
+           '-map', '[tile]', '-frames:v', '1', '-c:v', 'libwebp', '-quality', '85', str(tile_tmp),
+           '-map', '[zoom]', '-frames:v', '1', '-c:v', 'libwebp', '-quality', '85', str(crop_tmp)]
+    # One short line per tile; the full command only matters when it fails.
+    logger.debug(f"Rendering tone map preview {name} for {Path(video_path).name}")
+    try:
+        result = sp.run(cmd, capture_output=True, text=True, timeout=180)
+    except (OSError, sp.SubprocessError) as ex:
+        logger.warning(f"Tone map preview failed for {video_path} at {seconds}s ({operator}): {ex}\n$ {' '.join(cmd)}")
+        result = None
+    if result is None or result.returncode != 0 or not tile_tmp.exists() or not crop_tmp.exists():
+        if result is not None:
+            logger.warning(f"Tone map preview failed for {video_path} at {seconds}s ({operator}): "
+                           f"{result.stderr.strip()[-400:]}\n$ {' '.join(cmd)}")
+        tile_tmp.unlink(missing_ok=True)
+        crop_tmp.unlink(missing_ok=True)
+        return None
+    try:
+        os.replace(tile_tmp, tile)
+        os.replace(crop_tmp, crop)
+    except OSError as ex:
+        # A save that resets the derived files removes the preview directory; the
+        # request that lost the race simply fails and the modal retries.
+        logger.warning(f"Tone map preview for {video_path} at {seconds}s ({operator}) could not be kept: {ex}")
+        tile_tmp.unlink(missing_ok=True)
+        crop_tmp.unlink(missing_ok=True)
+        return None
+    return tile, crop
+
+
 def transcode_video(video_path, out_path):
     s = time.time()
     logger.debug(f"Transcoding video")
@@ -680,21 +1183,23 @@ def _get_encoder_candidates(use_gpu=False, encoder_preference='auto'):
         'video_codec': 'libx264',
         'audio_codec': 'aac',
         'audio_bitrate': '128k',
-        'extra_args': ['-preset', 'fast', '-crf', '23']
+        'extra_args': ['-preset', 'fast', '-crf', '23'],
+        'cap_bitrate': True,
     }
     av1_cpu = {
         'name': 'AV1 CPU',
         'video_codec': 'libsvtav1',
         'audio_codec': 'libopus',
         'audio_bitrate': '96k',
-        'extra_args': ['-preset', '6', '-crf', '30', '-b:v', '0', '-movflags', '+faststart']
+        'extra_args': ['-preset', '6', '-crf', '30', '-b:v', '0']
     }
     h264_nvenc = {
         'name': 'H.264 NVENC',
         'video_codec': 'h264_nvenc',
         'audio_codec': 'aac',
         'audio_bitrate': '128k',
-        'extra_args': ['-preset', 'p4', '-cq:v', '23']
+        'extra_args': ['-preset', 'p4', '-cq:v', '23'],
+        'cap_bitrate': True,
     }
     av1_nvenc = {
         'name': 'AV1 NVENC',
@@ -826,9 +1331,31 @@ def run_ffmpeg_with_progress(cmd, total_duration, timeout_seconds=None, data_pat
     return process
 
 
-def _build_transcode_command(video_path, out_path, height, encoder, input_decoder=None):
-    """Build an ffmpeg command for transcoding with the given encoder."""
+# Ceilings (maxrate, bufsize) for the H.264 transcodes, on top of their quality target.
+# Quality alone let a busy 1080p60 clip come out as heavy as its 1440p source, so moving
+# a viewer down to it did nothing for a slow connection. These are YouTube's recommended
+# upload bitrates, which it treats as good enough to re-encode from, so ordinary footage
+# stays under them and only the busiest is held back. Past 30 fps the same bitrate is
+# spread over up to twice the frames, so those get the higher set, as does an unknown
+# frame rate.
+TRANSCODE_BITRATE_CAPS = {
+    #      up to 30 fps       above 30 fps
+    1080: (('8M', '16M'),    ('12M', '24M')),
+    720:  (('5M', '10M'),    ('7500k', '15M')),
+    480:  (('2500k', '5M'),  ('4M', '8M')),
+}
+
+def _build_transcode_command(video_path, out_path, height, encoder, input_decoder=None, framerate=None,
+                             video_filter=None, input_args=None, output_args=None):
+    """Build an ffmpeg command for transcoding with the given encoder.
+
+    height is the target height to scale to, or None to keep the source size, in
+    which case video_filter (e.g. a tone map chain) does any conversion. input_args
+    go before -i (hardware device setup); output_args before the output path.
+    """
     cmd = ['ffmpeg', '-v', 'warning', '-stats', '-y']
+    if input_args:
+        cmd.extend(input_args)
     if input_decoder:
         cmd.extend(['-c:v', input_decoder])
     cmd.append('-i')
@@ -837,14 +1364,26 @@ def _build_transcode_command(video_path, out_path, height, encoder, input_decode
     
     if 'extra_args' in encoder:
         cmd.extend(encoder['extra_args'])
+
+    if encoder.get('cap_bitrate') and height in TRANSCODE_BITRATE_CAPS:
+        # 31 so that 29.97 fps, and 30 fps recordings a little variable, count as 30
+        high_fps = framerate is None or framerate > 31
+        maxrate, bufsize = TRANSCODE_BITRATE_CAPS[height][1 if high_fps else 0]
+        cmd.extend(['-maxrate', maxrate, '-bufsize', bufsize])
     
-    cmd.extend(['-vf', f'scale=-2:{height}'])
+    cmd.extend(['-vf', video_filter or f'scale=-2:{height}'])
+    if output_args:
+        cmd.extend(output_args)
     cmd.extend(['-c:a', encoder['audio_codec'], '-b:a', encoder.get('audio_bitrate', '128k')])
+    # The index goes at the front, so the player can start without first fetching the
+    # end of the file, and again every time it switches quality.
+    cmd.extend(['-movflags', '+faststart'])
     cmd.append(str(out_path))
     
     return cmd
 
-def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout_seconds=None, encoder_preference='auto', data_path=None):
+def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout_seconds=None, encoder_preference='auto', data_path=None,
+                            video_filter=None, input_args=None, output_args=None, label=None):
     """
     Transcode a video to a specific height (e.g., 720, 1080) while maintaining aspect ratio.
     
@@ -860,7 +1399,9 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
     Args:
         video_path: Path to the source video
         out_path: Path for the transcoded output
-        height: Target height in pixels (e.g., 720, 1080)
+        height: Target height in pixels (e.g., 720, 1080), or None to keep the source size
+        video_filter, input_args, output_args: see _build_transcode_command
+        label: what to call the output in logs when height is None
         use_gpu: Whether to use GPU acceleration (NVENC if available)
         timeout_seconds: Maximum time allowed for encoding (default: calculated based on video duration)
     
@@ -872,6 +1413,7 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
     """
     global _working_encoder_cache
     s = time.time()
+    target = f'{height}p' if height else (label or 'source resolution')
     
     # Validate the source video file before attempting transcoding
     # This catches corrupt files early instead of trying all encoders
@@ -885,6 +1427,8 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
 
     # Get video duration for progress logging
     total_duration = get_video_duration(video_path) or 0
+    # Picks which set of bitrate ceilings applies
+    framerate = get_video_framerate(video_path)
 
     # Calculate smart timeout based on video duration if not provided
     if timeout_seconds is None:
@@ -915,8 +1459,9 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
         logger.debug(f"Using cached {mode.upper()} encoder: {encoder['name']}")
 
         # Build ffmpeg command using the cached encoder
-        logger.info(f"Transcoding video to {height}p using {encoder['name']}")
-        cmd = _build_transcode_command(video_path, tmp_path, height, encoder, input_decoder=preferred_decoder)
+        logger.info(f"Transcoding video to {target} using {encoder['name']}")
+        cmd = _build_transcode_command(video_path, tmp_path, height, encoder, input_decoder=preferred_decoder, framerate=framerate,
+                                       video_filter=video_filter, input_args=input_args, output_args=output_args)
 
         logger.debug(f"$: {' '.join(cmd)}")
 
@@ -925,7 +1470,7 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
             if result.returncode == 0:
                 tmp_path.rename(out_path)
                 e = time.time()
-                logger.info(f'Transcoded {str(out_path)} to {height}p in {e-s:.2f}s')
+                logger.info(f'Transcoded {str(out_path)} to {target} in {e-s:.2f}s')
                 return (True, None)
             else:
                 # Cached encoder failed - clear cache and fall through to try all encoders
@@ -972,6 +1517,14 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
             logger.warning("✗ But NVENC encoder is not available to ffmpeg")
             logger.warning("")
             
+            if not diag['driver_capabilities_has_video']:
+                caps = diag['driver_capabilities'] or '(unset)'
+                logger.warning(f"NVIDIA_DRIVER_CAPABILITIES is {caps}, which does not include 'video'")
+                logger.warning("  The NVIDIA Container Toolkit only mounts libnvidia-encode.so.1 (NVENC) when")
+                logger.warning("  'video' is included. Set NVIDIA_DRIVER_CAPABILITIES=compute,utility,video")
+                logger.warning("  (or 'all') on the container, or remove your override to use the image default.")
+                logger.warning("")
+
             # Try to automatically fix the library path issue
             if diag['libnvidia_encode_found'] and diag['library_paths'] and len(diag['library_paths']) > 0:
                 library_dir = str(Path(diag['library_paths'][0]).parent)
@@ -1054,7 +1607,8 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
         logger.debug(f"Trying {encoder['name']}...")
 
         # Build ffmpeg command targeting the temp path
-        cmd = _build_transcode_command(video_path, tmp_path, height, encoder, input_decoder=preferred_decoder)
+        cmd = _build_transcode_command(video_path, tmp_path, height, encoder, input_decoder=preferred_decoder, framerate=framerate,
+                                       video_filter=video_filter, input_args=input_args, output_args=output_args)
 
         logger.debug(f"$: {' '.join(cmd)}")
 
@@ -1066,7 +1620,7 @@ def transcode_video_quality(video_path, out_path, height, use_gpu=False, timeout
                 logger.info(f"✓ {encoder['name']} works! Using it for all transcodes this session.")
                 _working_encoder_cache[mode] = encoder
                 e = time.time()
-                logger.info(f'Transcoded {str(out_path)} to {height}p in {e-s:.2f}s')
+                logger.info(f'Transcoded {str(out_path)} to {target} in {e-s:.2f}s')
                 return (True, None)
             else:
                 logger.warning(f"✗ {encoder['name']} failed with exit code {result.returncode}")
@@ -1150,6 +1704,90 @@ def seconds_to_dur_string(sec):
     else:
         return ':'.join([str(mins), str(s).zfill(2)])
 
+def _case_affinity(candidate, query):
+    """How strongly a candidate's own casing is echoed by the query.
+
+    Only ever used to break a tie. Folding case away is what lets a filename match
+    a game at all, but it also makes "RUMBLE" and "rumble" — two different games —
+    score identically against a clip named "RUMBLE clip". The casing the query
+    itself used is the only signal left to separate them.
+    """
+    if candidate and candidate in query:
+        return len(candidate)
+    return sum(1 for a, b in zip(candidate, query) if a == b)
+
+
+def _match_game_by_name(query, games, score_cutoff):
+    """Pick the local game a name refers to, preferring an exact match to a fuzzy one.
+
+    Three things this has to get right, none of which the previous inline
+    process.extractOne() call did:
+
+    * It was handed a list of (name, game) tuples as the choices, so rapidfuzz
+      scored the query against the tuple rather than the name and returned 0 for
+      everything — no local match could ever clear the cutoff, and every lookup
+      fell through to a SteamGridDB search. It also read the game back out of
+      result[2], which for a list of choices is the index, not the element.
+    * Scoring is case-insensitive, because a filename's casing rarely matches the
+      publisher's. An exact, case-sensitive hit is still taken first, so a name
+      that matches outright is never talked out of by a fuzzy score.
+    * Once case is folded away, names differing only in case tie. extractOne
+      resolves a tie by returning whichever it reached first, which is row order —
+      so which of two real games got suggested came down to which was added first.
+      Ties are broken on case instead.
+
+    Returns (game, score_out_of_100), or (None, 0) when nothing clears the cutoff.
+    """
+    from rapidfuzz import fuzz, process
+
+    stripped = (query or '').strip()
+    if not stripped or not games:
+        return None, 0
+
+    for game in games:
+        if game.name == stripped:
+            return game, 100
+
+    names = [g.name or '' for g in games]
+    scored = process.extract(
+        stripped,
+        names,
+        scorer=fuzz.token_set_ratio,
+        processor=str.lower,
+        score_cutoff=score_cutoff,
+        limit=None,
+    )
+    if not scored:
+        return None, 0
+
+    best_score = max(entry[1] for entry in scored)
+    tied = [entry for entry in scored if entry[1] == best_score]
+    best = max(tied, key=lambda entry: (_case_affinity(entry[0], stripped), entry[0]))
+    return games[best[2]], best_score
+
+
+def _pick_steamgrid_result(query, results):
+    """Choose among SteamGridDB hits, preferring an exact name match to the top hit.
+
+    The autocomplete endpoint orders by its own relevance, which does not separate
+    two games whose names differ only in case, so taking results[0] on faith is how
+    a clip of "RUMBLE" ends up labelled "rumble".
+    """
+    stripped = (query or '').strip()
+    for result in results:
+        if (result.get('name') or '') == stripped:
+            return result
+    case_variants = [r for r in results if (r.get('name') or '').lower() == stripped.lower()]
+    if case_variants:
+        # Same tie-break as the local lookup: nearest on case, rather than trusting
+        # an ordering that does not distinguish these at all.
+        return max(
+            case_variants,
+            key=lambda r: (_case_affinity(r.get('name') or '', stripped), r.get('name') or ''),
+        )
+    return results[0]
+
+
 def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, path: str = None):
     """
     Fuzzy match a video filename against existing games in database using RapidFuzz.
@@ -1163,7 +1801,6 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
     Returns:
         dict with 'game_id', 'game_name', 'steamgriddb_id', 'confidence', 'source' or None
     """
-    from rapidfuzz import fuzz, process
     from fireshare.models import GameMetadata
     import re
 
@@ -1186,16 +1823,11 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
                 # Try matching folder name against local game database
                 games = GameMetadata.query.all()
                 if games:
-                    game_choices = [(game.name, game) for game in games]
-                    result = process.extractOne(
-                        folder_name,
-                        game_choices,
-                        scorer=fuzz.token_set_ratio,
-                        score_cutoff=80  # Higher threshold for folder match
+                    matched_game, score = _match_game_by_name(
+                        folder_name, games, score_cutoff=80  # Higher threshold for folder match
                     )
 
-                    if result:
-                        matched_name, score, matched_game = result[0], result[1], result[2]
+                    if matched_game:
                         best_match = {
                             'game_id': matched_game.id,
                             'game_name': matched_game.name,
@@ -1215,7 +1847,7 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
                     try:
                         results = client.search_games(folder_name)
                         if results and len(results) > 0:
-                            top_result = results[0]
+                            top_result = _pick_steamgrid_result(folder_name, results)
                             # Use higher confidence for folder-based SteamGridDB match
                             detected = {
                                 'game_id': None,
@@ -1232,8 +1864,10 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
             else:
                 logger.debug(f"Skipping folder-based detection for upload folder: '{folder_name}'")
 
-    # Clean filename for better matching
-    clean_name = filename.lower()
+    # Clean filename for better matching. The original casing is kept: it is what
+    # tells "RUMBLE" from "rumble" further down, and the only pattern below that
+    # cares about case already asks for re.IGNORECASE.
+    clean_name = filename
     # Remove common patterns: dates, numbers, "gameplay", etc.
     clean_name = re.sub(r'\d{4}-\d{2}-\d{2}', '', clean_name)  # Remove dates like 2024-01-14
     clean_name = re.sub(r'\d{8}', '', clean_name)  # Remove YYYYMMDD format
@@ -1252,19 +1886,12 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
     if not games:
         logger.debug("No games in database to match against")
     else:
-        # Create list of (game_name, game_object) tuples for rapidfuzz
-        game_choices = [(game.name, game) for game in games]
-
-        # Use token_set_ratio - ignores word order and extra words
-        result = process.extractOne(
-            clean_name,
-            game_choices,
-            scorer=fuzz.token_set_ratio,
-            score_cutoff=65  # Minimum confidence (0-100 scale)
+        # token_set_ratio ignores word order and extra words
+        matched_game, score = _match_game_by_name(
+            clean_name, games, score_cutoff=65  # Minimum confidence (0-100 scale)
         )
 
-        if result:
-            matched_name, score, matched_game = result[0], result[1], result[2]
+        if matched_game:
             best_match = {
                 'game_id': matched_game.id,
                 'game_name': matched_game.name,
@@ -1284,8 +1911,9 @@ def detect_game_from_filename(filename: str, steamgriddb_api_key: str = None, pa
         try:
             results = client.search_games(clean_name)
             if results and len(results) > 0:
-                # Take the first result (SteamGridDB returns best matches first)
-                top_result = results[0]
+                # SteamGridDB returns best matches first, but cannot tell two names
+                # apart that differ only in case, so prefer an exact hit if there is one.
+                top_result = _pick_steamgrid_result(clean_name, results)
                 detected = {
                     'game_id': None,  # Not in our DB yet
                     'game_name': top_result.get('name'),

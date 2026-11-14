@@ -42,7 +42,7 @@ import useTimelineAnchor from '../components/ui/useTimelineAnchor'
 import EditGameAssetsModal from '../components/modal/EditGameAssetsModal'
 import CustomGameDialog from '../components/game/CustomGameDialog'
 import SnackbarAlert from '../components/alert/SnackbarAlert'
-import { SORT_OPTIONS } from '../common/constants'
+import { SORT_OPTIONS, SORT_SELECT_WIDTH } from '../common/constants'
 import { sortSelectTheme as selectSortTheme } from '../common/reactSelectThemes'
 
 const PAGE_SIZE = 48
@@ -258,6 +258,12 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
     })
   }
 
+  const handleCustomGameSaved = (saved) => {
+    setGame((prev) => (prev ? { ...prev, name: saved.name, release_date: saved.release_date } : prev))
+    handleAssetSaved()
+    setAlert({ open: true, type: 'success', message: `Updated ${saved.name}` })
+  }
+
   // ── Sorting ───────────────────────────────────────────────────────────────
 
   const sortedVideos = React.useMemo(() => {
@@ -370,6 +376,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
             },
             ...(update.game !== undefined && { game: update.game }),
             ...(update.created_at !== undefined && { created_at: update.created_at }),
+            ...(update.uploader !== undefined && { uploader: update.uploader }),
           }
         }),
       )
@@ -385,6 +392,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
             },
             ...(update.game !== undefined && { game: update.game }),
             ...(update.created_at !== undefined && { created_at: update.created_at }),
+            ...(update.uploader !== undefined && { uploader: update.uploader }),
           }
         }),
       )
@@ -430,7 +438,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
         ReactDOM.createPortal(
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'nowrap', minWidth: 0 }}>
             {!(editMode && isMdDown) && (
-              <Box sx={{ minWidth: { xs: 120, sm: 150 }, flexShrink: 0 }}>
+              <Box sx={{ minWidth: SORT_SELECT_WIDTH, flexShrink: 0 }}>
                 <Select
                   value={sortOrder}
                   options={SORT_OPTIONS}
@@ -751,7 +759,7 @@ const GameVideos = ({ cardSize, authenticated, searchText }) => {
       {/* Cover Art Modal (SteamGridDB games) */}
       <EditGameAssetsModal
         game={game}
-        open={editingAssets}
+        open={editingAssets && !game?.custom}
         onClose={() => setEditingAssets(false)}
         onSaved={handleAssetSaved}
         bannerOnly

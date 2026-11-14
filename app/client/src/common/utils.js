@@ -1,4 +1,7 @@
 import React from 'react'
+import { useMediaQuery, useTheme } from '@mui/material'
+
+import { dialogPaperSx, fullScreenDialogPaperSx } from './modalStyles'
 
 let isLocalhost =
   (window.location.hostname.indexOf('localhost') >= 0 || window.location.hostname.indexOf('127.0.0.1') >= 0) &&
@@ -46,6 +49,20 @@ export const useDebounce = (value, delay) => {
   }, [value, delay])
 
   return debouncedValue
+}
+
+// Dialogs that carry a real form are cramped when centred on a phone, so below
+// the sm breakpoint they take over the screen. Spread the result onto a Dialog:
+// it swaps in the edge-to-edge paper style along with fullScreen, so the two
+// can never drift apart.
+export const useMobileFullScreenDialog = () => {
+  const theme = useTheme()
+  const fullScreen = useMediaQuery(theme.breakpoints.down('sm'))
+
+  return {
+    fullScreen,
+    PaperProps: { sx: fullScreen ? fullScreenDialogPaperSx : dialogPaperSx },
+  }
 }
 
 export const getSetting = (setting) =>
@@ -114,29 +131,49 @@ export const getPosterUrl = (videoId, cacheBuster) => {
 }
 
 /**
+ * A version for the URLs of a video's crop, its SDR copy and the transcodes made from
+ * them. They are rebuilt under the same names whenever the video is re-cropped or tone
+ * mapped again, so without one the browser plays the previous files from its cache.
+ * Empty when the video is neither cropped nor tone mapped: its transcodes are then made
+ * from the original, which never changes.
+ * @param {Object} videoInfo - Video info object containing has_crop, start_time, end_time, has_sdr, tonemap
+ * @returns {string} Version to pass to getVideoUrl
+ */
+export const getMediaVersion = (videoInfo) => {
+  const parts = []
+  if (videoInfo?.has_crop) parts.push(`${videoInfo.start_time ?? 0}-${videoInfo.end_time ?? 'end'}`)
+  if (videoInfo?.has_sdr) parts.push(`sdr-${videoInfo.tonemap}`)
+  return parts.join('_')
+}
+
+const withVersion = (url, version) =>
+  version ? `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(version)}` : url
+
+/**
  * Gets the URL for a specific video quality
  * @param {string} videoId - The video ID
  * @param {string} quality - Quality ('720p', '1080p', or 'original')
  * @param {string} extension - Video file extension (e.g., '.mp4', '.mkv')
+ * @param {string} [version] - From getMediaVersion
  * @returns {string} Video URL
  */
-export const getVideoUrl = (videoId, quality, extension) => {
+export const getVideoUrl = (videoId, quality, extension, version) => {
   const URL = getUrl()
   const SERVED_BY = getServedBy()
 
   if (quality === '480p' || quality === '720p' || quality === '1080p') {
     if (SERVED_BY === 'nginx') {
-      return `${URL}/_content/derived/${videoId}/${videoId}-${quality}.mp4`
+      return withVersion(`${URL}/_content/derived/${videoId}/${videoId}-${quality}.mp4`, version)
     }
-    return `${URL}/api/video?id=${videoId}&quality=${quality}`
+    return withVersion(`${URL}/api/video?id=${videoId}&quality=${quality}`, version)
   }
 
   // Original quality
   if (SERVED_BY === 'nginx') {
     const videoPath = getVideoPath(videoId, extension)
-    return `${URL}/_content/video/${videoPath}`
+    return withVersion(`${URL}/_content/video/${videoPath}`, version)
   }
-  return `${URL}/api/video?id=${extension === '.mkv' ? `${videoId}&subid=1` : videoId}`
+  return withVersion(`${URL}/api/video?id=${extension === '.mkv' ? `${videoId}&subid=1` : videoId}`, version)
 }
 
 /**
@@ -219,9 +256,117 @@ export const getImageUrl = (imageId) => {
   return `${baseUrl}/api/image?id=${imageId}`
 }
 
+// Transcodes are H.264 unless an admin has switched the encoder to AV1, and nothing
+// records which one a given transcode used, so they are described as H.264. The
+// description is only used to ask whether the device decodes that kind of file in
+// hardware.
+const TRANSCODE_CODEC = 'avc1.640033'
+
+// Rough bits per pixel per frame, for a file that does not record its bitrate. The
+// browser decides on codec, size and frame rate; the bitrate only has to be plausible.
+const ESTIMATED_BITS_PER_PIXEL = 0.1
+
+const describeMedia = (contentType, width, height, framerate, bitrate) => {
+  if (!width || !height) return null
+  const fps = framerate > 0 ? framerate : 30
+  return {
+    contentType,
+    width,
+    height,
+    framerate: fps,
+    bitrate: bitrate > 0 ? bitrate : Math.round(width * height * fps * ESTIMATED_BITS_PER_PIXEL),
+  }
+}
+
+/**
+ * What the source file is, in the terms navigator.mediaCapabilities asks for, so the
+ * player can check it will play smoothly before starting on it.
+ *
+ * Null when that is unknown or must not matter: the editor always needs the uncut
+ * original, and an .mkv's source is Fireshare's own H.264 conversion rather than the
+ * file the stored codec describes.
+ */
+const getSourceMedia = (videoInfo, extension, { hasCrop, forceOriginal, hdrFormat }) => {
+  if (forceOriginal || extension === '.mkv' || !videoInfo?.codec) return null
+  // A crop is a stream copy into MP4, so it keeps the original's codec.
+  const container = extension === '.webm' && !hasCrop ? 'video/webm' : 'video/mp4'
+  const media = describeMedia(
+    `${container}; codecs="${videoInfo.codec}"`,
+    videoInfo.width,
+    videoInfo.height,
+    videoInfo.framerate,
+    videoInfo.bitrate,
+  )
+  if (media && hdrFormat) {
+    // So the browser answers for HDR playback specifically: a device that decodes the
+    // codec but cannot present PQ/HLG on this display reports it as unsupported.
+    media.colorGamut = 'rec2020'
+    media.transferFunction = hdrFormat === 'hlg' ? 'hlg' : 'pq'
+    if (hdrFormat !== 'hlg') media.hdrMetadataType = 'smpteSt2086'
+  }
+  return media
+}
+
+// Firefox answers the HDR media queries like any other browser but does not render HDR
+// video to match: nothing on macOS and Linux, and on Windows only from Firefox 153 with
+// mixed results, so a PQ original plays flat and grey. It gets the SDR copy unless the
+// viewer picks the original by hand (see getHdrPreference).
+const isFirefox = typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent)
+
+/**
+ * Whether this browser will show HDR video on this display. Chrome reports
+ * `dynamic-range: high` only while the display is in HDR mode, and Safari only on EDR
+ * displays, so the query is a fair signal for them. `video-dynamic-range` would be the
+ * precise one, but Chrome keeps it behind a flag and Safari lacks it, so it is only
+ * a bonus. False where the queries are unknown, so an old browser is treated as SDR.
+ */
+export const displaySupportsHdr = () =>
+  !isFirefox &&
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  (window.matchMedia('(video-dynamic-range: high)').matches || window.matchMedia('(dynamic-range: high)').matches)
+
+// Which Source variant the viewer picked by hand on this device: 'hdr', 'sdr', or null
+// when they never have. The detection above is only a guess; a choice beats it.
+const HDR_PREFERENCE_KEY = 'fireshare_hdr_source'
+
+export const getHdrPreference = () => {
+  try {
+    const value = localStorage.getItem(HDR_PREFERENCE_KEY)
+    return value === 'hdr' || value === 'sdr' ? value : null
+  } catch {
+    return null
+  }
+}
+
+export const setHdrPreference = (value) => {
+  try {
+    if (value === 'hdr' || value === 'sdr') localStorage.setItem(HDR_PREFERENCE_KEY, value)
+    else localStorage.removeItem(HDR_PREFERENCE_KEY)
+  } catch {}
+}
+
+/**
+ * Remember a quality the viewer chose by hand, when it is one of the Source variants of
+ * a tone-mapped video. Transcodes say nothing about HDR and are not remembered.
+ */
+export const rememberSourceChoice = (source) => {
+  if (source?.variant === 'hdr' || source?.variant === 'sdr') setHdrPreference(source.variant)
+}
+
+// Transcodes are scaled to the target height with the source's aspect ratio and frame
+// rate, as ffmpeg's scale=-2:<height> does.
+const getTranscodeMedia = (videoInfo, height) => {
+  if (!videoInfo?.width || !videoInfo?.height) return null
+  const width = Math.round((videoInfo.width * height) / videoInfo.height / 2) * 2
+  return describeMedia(`video/mp4; codecs="${TRANSCODE_CODEC}"`, width, height, videoInfo.framerate)
+}
+
 /**
  * Generates video sources array for Video.js player with quality options
- * Defaults to original quality, with 720p and 1080p as alternatives
+ * Defaults to original quality, with 720p and 1080p as alternatives. Each source
+ * carries a `media` description so the player can move the default to a transcode
+ * when this device cannot play the original smoothly.
  * @param {string} videoId - The video ID
  * @param {Object} videoInfo - Video info object containing has_720p, has_1080p flags
  * @param {string} extension - Video file extension (e.g., '.mp4', '.mkv')
@@ -236,45 +381,89 @@ export const getVideoSources = (videoId, videoInfo, extension, { forceOriginal =
   const has720p = videoInfo?.has_720p
   const has1080p = videoInfo?.has_1080p
   const hasCrop = videoInfo?.has_crop
+  const hasSdr = videoInfo?.has_sdr
+  const version = getMediaVersion(videoInfo)
 
-  // forceOriginal bypasses the crop — used by the editor so admins see the full uncut video
-  const sourceUrl =
+  const derivedUrl = (name, quality) =>
+    withVersion(
+      SERVED_BY === 'nginx'
+        ? `${URL}/_content/derived/${videoId}/${videoId}-${name}.mp4`
+        : `${URL}/api/video?id=${videoId}&quality=${quality}`,
+      version,
+    )
+
+  // forceOriginal bypasses the crop and the SDR copy — used by the editor so admins see
+  // the full uncut video. Otherwise the crop stands in for the original.
+  const originalUrl =
     forceOriginal && SERVED_BY === 'nginx'
       ? `${URL}/_content/video-raw/${videoId}${extension}`
       : hasCrop
-        ? SERVED_BY === 'nginx'
-          ? `${URL}/_content/derived/${videoId}/${videoId}-cropped.mp4`
-          : `${URL}/api/video?id=${videoId}&quality=cropped`
-        : getVideoUrl(videoId, 'original', extension)
+        ? derivedUrl('cropped', 'cropped')
+        : getVideoUrl(videoId, 'original', extension, version)
 
-  sources.push({
-    src: sourceUrl,
-    type: 'video/mp4',
-    label: 'Source',
-    selected: true,
-  })
+  if (hasSdr && !forceOriginal) {
+    // A tone-mapped video has two sources: the SDR copy, and the HDR original (or its
+    // crop) for displays that can show it. The player starts on the first source the
+    // browser can decode smoothly, so the one this display should get is listed first.
+    // On an SDR display the original carries no media description, so it is never
+    // picked automatically and stays a manual choice in the quality menu. A variant the
+    // viewer picked by hand before, on this device, wins over the detection.
+    const preference = getHdrPreference()
+    const hdrDisplay = preference ? preference === 'hdr' : displaySupportsHdr()
+    const sdrSource = {
+      src: derivedUrl('sdr', 'sdr'),
+      type: 'video/mp4',
+      label: 'Source',
+      variant: 'sdr',
+      selected: !hdrDisplay,
+      // The SDR copy is encoded like a transcode, at the source's size.
+      media: getTranscodeMedia(videoInfo, videoInfo.height),
+    }
+    const hdrSource = {
+      src: originalUrl,
+      type: 'video/mp4',
+      label: 'Source (HDR)',
+      variant: 'hdr',
+      selected: hdrDisplay,
+      media: hdrDisplay
+        ? getSourceMedia(videoInfo, extension, { hasCrop, forceOriginal, hdrFormat: videoInfo.hdr_format })
+        : null,
+    }
+    sources.push(...(hdrDisplay ? [hdrSource, sdrSource] : [sdrSource, hdrSource]))
+  } else {
+    sources.push({
+      src: originalUrl,
+      type: 'video/mp4',
+      label: 'Source',
+      selected: true,
+      media: getSourceMedia(videoInfo, extension, { hasCrop, forceOriginal }),
+    })
+  }
 
   if (has1080p) {
     sources.push({
-      src: getVideoUrl(videoId, '1080p', extension),
+      src: getVideoUrl(videoId, '1080p', extension, version),
       type: 'video/mp4',
       label: '1080p',
+      media: getTranscodeMedia(videoInfo, 1080),
     })
   }
 
   if (has720p) {
     sources.push({
-      src: getVideoUrl(videoId, '720p', extension),
+      src: getVideoUrl(videoId, '720p', extension, version),
       type: 'video/mp4',
       label: '720p',
+      media: getTranscodeMedia(videoInfo, 720),
     })
   }
 
   if (has480p) {
     sources.push({
-      src: getVideoUrl(videoId, '480p', extension),
+      src: getVideoUrl(videoId, '480p', extension, version),
       type: 'video/mp4',
       label: '480p',
+      media: getTranscodeMedia(videoInfo, 480),
     })
   }
 
@@ -324,3 +513,18 @@ export const formatResolution = (width, height) => {
   if (shortSide >= 480) return '480p'
   return `${width}×${height}`
 }
+
+// The name shown for an uploader, matching what UploaderMention renders so a
+// sort on the Uploader column orders by the text actually on screen.
+export const uploaderLabel = (uploader) => (uploader ? uploader.name || uploader.username : '')
+
+// Sort key for the Uploader column. Unattributed media sorts as though it were
+// greater than every name, so it clusters at the end ascending and at the top
+// descending — finding it is the whole point of the column, so it has to be
+// reachable by one click rather than scattered through the list.
+export const uploaderSortKey = (uploader) => (uploader ? uploaderLabel(uploader).toLowerCase() : '￿')
+
+// The option label for the uploader pickers: "Name (@username)", or just
+// "@username" when the account has no distinct display name.
+export const uploaderOptionLabel = (u) =>
+  u.name && u.name !== u.username ? `${u.name} (@${u.username})` : `@${u.username}`

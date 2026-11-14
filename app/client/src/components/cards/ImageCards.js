@@ -21,6 +21,7 @@ function stableDelay(id) {
 // Each card is always in the DOM as a placeholder. When it scrolls near the
 // viewport its full content mounts and fades in, keeping the masonry stable.
 const LazyImageCard = ({
+  hideUploader = false,
   img,
   listVersion,
   openImageHandler,
@@ -120,6 +121,7 @@ const LazyImageCard = ({
             selected={selected}
             onSelect={onSelect}
             attributeBadges={attributeBadges}
+            hideUploader={hideUploader}
           />
         </motion.div>
       )}
@@ -176,6 +178,7 @@ const ImageCards = React.memo(
     layout = null,
     onGroupMeasure = null,
     groupHeaderOffset = 0,
+    hideUploader = false,
   }) => {
     const [imgs, setImages] = React.useState(images || [])
     const [alert, setAlert] = React.useState({ open: false })
@@ -370,6 +373,7 @@ const ImageCards = React.memo(
                 selected={selectedImages?.has(img.image_id)}
                 onSelect={onImageSelect}
                 attributeBadges={badges[img.image_id]}
+                hideUploader={hideUploader}
               />
             ))}
           </Box>

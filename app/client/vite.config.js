@@ -37,6 +37,7 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:3001',
       '^/w/': 'http://127.0.0.1:3001',
       '^/i/': 'http://127.0.0.1:3001',
+      '^/u/': 'http://127.0.0.1:3001',
     },
   },
   optimizeDeps: {

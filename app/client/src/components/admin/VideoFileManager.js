@@ -34,6 +34,7 @@ import SearchIcon from '@mui/icons-material/Search'
 import FolderIcon from '@mui/icons-material/Folder'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import LockIcon from '@mui/icons-material/Lock'
+import PersonIcon from '@mui/icons-material/Person'
 import LockOpenIcon from '@mui/icons-material/LockOpen'
 import ContentCutIcon from '@mui/icons-material/ContentCut'
 import VideoSettingsIcon from '@mui/icons-material/VideoSettings'
@@ -52,7 +53,17 @@ import FolderPrivacyToggle from './FolderPrivacyToggle'
 import FolderLinkActions from './FolderLinkActions'
 import { dialogPaperSx, dialogTitleSx, inputSx, labelSx, rowBoxSx } from '../../common/modalStyles'
 import Api from '../../services/Api'
-import { formatSize, formatTableDate, formatDuration, formatResolution } from '../../common/utils'
+import {
+  formatSize,
+  formatTableDate,
+  formatDuration,
+  formatResolution,
+  uploaderLabel,
+  uploaderOptionLabel,
+  uploaderSortKey,
+} from '../../common/utils'
+import UploaderMention from '../user/UploaderMention'
+import UploaderPicker from '../user/UploaderPicker'
 
 function sortFiles(files, column, dir) {
   const sorted = [...files]
@@ -68,6 +79,8 @@ function sortFiles(files, column, dir) {
       )
     case 'duration':
       return sorted.sort((a, b) => mul * ((a.duration || 0) - (b.duration || 0)))
+    case 'uploader':
+      return sorted.sort((a, b) => mul * uploaderSortKey(a.uploader).localeCompare(uploaderSortKey(b.uploader)))
     case 'date':
       return sorted.sort((a, b) => mul * (new Date(a.created_at || 0) - new Date(b.created_at || 0)))
     default:
@@ -108,6 +121,7 @@ const TOGGLEABLE_COLUMNS = [
   'Cropped',
   'Privacy',
   'Password',
+  'Uploader',
   'Date',
   'Total Size',
 ]
@@ -146,7 +160,9 @@ function applyRenameOperation(title, op, find, replace, prefix, suffix) {
 
 const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onToggle, hiddenColumns }) {
   const displayName = file.title || file.filename
-  const hasTranscodes = file.has_480p || file.has_720p || file.has_1080p
+  // The SDR copy of an HDR source is a derived rendition like the resolution transcodes.
+  const sdrState = file.has_sdr ? 'ready' : file.sdr_error ? 'failed' : file.is_hdr && file.tonemap ? 'pending' : null
+  const hasTranscodes = file.has_480p || file.has_720p || file.has_1080p || !!sdrState
   return (
     <TableRow
       hover
@@ -253,7 +269,7 @@ const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onTogg
       {/* Resolution */}
       {!hiddenColumns.has('Resolution') && (
         <TableCell sx={{ ...bodyCellSx }}>
-          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
             <Chip
               label={formatResolution(file.width, file.height)}
               size="small"
@@ -265,6 +281,21 @@ const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onTogg
                 '& .MuiChip-label': { px: 0.75 },
               }}
             />
+            {file.is_hdr && (
+              <Chip
+                label="HDR"
+                title="HDR source"
+                size="small"
+                sx={{
+                  height: 17,
+                  fontSize: 10,
+                  bgcolor: '#F0824A18',
+                  color: '#F0824ABB',
+                  border: '1px solid #F0824A33',
+                  '& .MuiChip-label': { px: 0.75 },
+                }}
+              />
+            )}
           </Box>
         </TableCell>
       )}
@@ -274,6 +305,32 @@ const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onTogg
         <TableCell sx={{ ...bodyCellSx }}>
           {hasTranscodes ? (
             <Box sx={{ display: 'flex', gap: 0.4, flexWrap: 'wrap' }}>
+              {sdrState && (
+                <Chip
+                  label="SDR"
+                  title={
+                    sdrState === 'ready'
+                      ? `Tone mapped to SDR (${file.tonemap})`
+                      : sdrState === 'failed'
+                        ? `SDR conversion failed: ${file.sdr_error}`
+                        : `Converting to SDR (${file.tonemap})`
+                  }
+                  size="small"
+                  sx={{
+                    height: 17,
+                    fontSize: 10,
+                    bgcolor: sdrState === 'ready' ? '#1DB95418' : sdrState === 'failed' ? '#F0824A18' : 'transparent',
+                    color: sdrState === 'ready' ? '#1DB954' : sdrState === 'failed' ? '#F5A37C' : '#FFFFFF66',
+                    border:
+                      sdrState === 'ready'
+                        ? '1px solid #1DB95433'
+                        : sdrState === 'failed'
+                          ? '1px solid #F0824A66'
+                          : '1px dashed #FFFFFF33',
+                    '& .MuiChip-label': { px: 0.75 },
+                  }}
+                />
+              )}
               {file.has_1080p && (
                 <Chip
                   label="1080p"
@@ -324,20 +381,18 @@ const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onTogg
       {!hiddenColumns.has('Cropped') && (
         <TableCell sx={{ ...bodyCellSx }}>
           {file.has_crop ? (
-            <Box sx={{ display: 'flex', alignItems: 'center' }}>
-              <Chip
-                label="Cropped"
-                size="small"
-                sx={{
-                  height: 17,
-                  fontSize: 10,
-                  bgcolor: '#FF990018',
-                  color: '#FF9900BB',
-                  border: '1px solid #FF990033',
-                  '& .MuiChip-label': { px: 0.75 },
-                }}
-              />
-            </Box>
+            <Chip
+              label="Cropped"
+              size="small"
+              sx={{
+                height: 17,
+                fontSize: 10,
+                bgcolor: '#FF990018',
+                color: '#FF9900BB',
+                border: '1px solid #FF990033',
+                '& .MuiChip-label': { px: 0.75 },
+              }}
+            />
           ) : (
             <Typography sx={{ fontSize: 11, color: '#FFFFFF33' }}>—</Typography>
           )}
@@ -378,6 +433,17 @@ const VideoFileRow = React.memo(function VideoFileRow({ file, isSelected, onTogg
         </TableCell>
       )}
 
+      {/* Uploader */}
+      {!hiddenColumns.has('Uploader') && (
+        <TableCell sx={{ ...bodyCellSx, maxWidth: 170, overflow: 'hidden' }}>
+          {file.uploader ? (
+            <UploaderMention uploader={file.uploader} size={16} />
+          ) : (
+            <Typography sx={{ fontSize: 11, color: '#FFFFFF33' }}>Unattributed</Typography>
+          )}
+        </TableCell>
+      )}
+
       {/* Date */}
       {!hiddenColumns.has('Date') && (
         <TableCell sx={{ ...bodyCellSx }}>
@@ -406,6 +472,8 @@ export default function VideoFileManager({ setAlert }) {
   const [search, setSearch] = useState('')
   const [folderFilter, setFolderFilter] = useState('__all__')
   const [gameFilter, setGameFilter] = useState('__all__')
+  // '__all__', '__none__' for unattributed, or a username.
+  const [uploaderFilter, setUploaderFilter] = useState('__all__')
   const [sortColumn, setSortColumn] = useState('date')
   const [sortDir, setSortDir] = useState('desc')
 
@@ -431,6 +499,8 @@ export default function VideoFileManager({ setAlert }) {
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [orphanDialogOpen, setOrphanDialogOpen] = useState(false)
   const [setPasswordDialogOpen, setSetPasswordDialogOpen] = useState(false)
+  const [uploaderDialogOpen, setUploaderDialogOpen] = useState(false)
+  const [uploaderChoice, setUploaderChoice] = useState(null)
   const [removePasswordDialogOpen, setRemovePasswordDialogOpen] = useState(false)
   const [bulkPasswordInput, setBulkPasswordInput] = useState('')
   const [colVisAnchor, setColVisAnchor] = useState(null)
@@ -480,6 +550,60 @@ export default function VideoFileManager({ setAlert }) {
     return games
   }, [files])
 
+  // Derived from the files themselves rather than /api/admin/uploaders: the
+  // filter should only offer accounts that actually have videos here, and the
+  // count then cannot disagree with what the table is showing.
+  const uniqueUploaders = useMemo(() => {
+    const byUsername = new Map()
+    for (const f of files) {
+      if (f.uploader?.username && !byUsername.has(f.uploader.username)) {
+        byUsername.set(f.uploader.username, f.uploader)
+      }
+    }
+    return [...byUsername.values()].sort((a, b) => uploaderSortKey(a).localeCompare(uploaderSortKey(b)))
+  }, [files])
+
+  const unattributedCount = useMemo(() => files.filter((f) => !f.uploader).length, [files])
+
+  const uploaderFilterOptions = useMemo(
+    () => [
+      { value: '__all__', label: 'All Uploaders' },
+      ...(unattributedCount > 0 ? [{ value: '__none__', label: 'Unattributed' }] : []),
+      ...uniqueUploaders.map((u) => ({ value: u.username, label: uploaderOptionLabel(u) })),
+    ],
+    [uniqueUploaders, unattributedCount],
+  )
+
+  const uploaderFilterValue = useMemo(
+    () => uploaderFilterOptions.find((o) => o.value === uploaderFilter) || uploaderFilterOptions[0],
+    [uploaderFilterOptions, uploaderFilter],
+  )
+
+  // One-click route into the job this column exists for: how much of the library
+  // still has no owner, and a jump straight to it.
+  const unattributedActive = uploaderFilter === '__none__'
+  const unattributedChip =
+    unattributedCount > 0 ? (
+      <Tooltip title={unattributedActive ? 'Show every uploader again' : 'Show only videos with no uploader'}>
+        <Chip
+          size="small"
+          icon={<PersonIcon sx={{ fontSize: 14, color: 'inherit !important' }} />}
+          label={`${unattributedCount} unattributed`}
+          onClick={() => setUploaderFilter(unattributedActive ? '__all__' : '__none__')}
+          sx={{
+            height: 28,
+            fontSize: 12,
+            cursor: 'pointer',
+            bgcolor: unattributedActive ? '#3399FF22' : '#FFFFFF0D',
+            color: unattributedActive ? '#66B2FF' : '#FFFFFF88',
+            border: '1px solid',
+            borderColor: unattributedActive ? '#3399FF66' : '#FFFFFF1E',
+            '&:hover': { bgcolor: unattributedActive ? '#3399FF30' : '#FFFFFF16' },
+          }}
+        />
+      </Tooltip>
+    ) : null
+
   const filteredFiles = useMemo(() => {
     let result = files
 
@@ -491,15 +615,25 @@ export default function VideoFileManager({ setAlert }) {
       result = result.filter((f) => f.game === gameFilter)
     }
 
+    if (uploaderFilter === '__none__') {
+      result = result.filter((f) => !f.uploader)
+    } else if (uploaderFilter !== '__all__') {
+      result = result.filter((f) => f.uploader?.username === uploaderFilter)
+    }
+
     if (search.trim()) {
       const q = search.trim().toLowerCase()
       result = result.filter(
-        (f) => (f.title || '').toLowerCase().includes(q) || (f.filename || '').toLowerCase().includes(q),
+        (f) =>
+          (f.title || '').toLowerCase().includes(q) ||
+          (f.filename || '').toLowerCase().includes(q) ||
+          uploaderLabel(f.uploader).toLowerCase().includes(q) ||
+          (f.uploader?.username || '').toLowerCase().includes(q),
       )
     }
 
     return sortFiles(result, sortColumn, sortDir)
-  }, [files, folderFilter, gameFilter, search, sortColumn, sortDir])
+  }, [files, folderFilter, gameFilter, uploaderFilter, search, sortColumn, sortDir])
 
   // Group files by folder — always include every known folder, even empty ones
   const groupedFiles = useMemo(() => {
@@ -514,8 +648,8 @@ export default function VideoFileManager({ setAlert }) {
       return [[folderFilter, filesByFolder.get(folderFilter) || []]]
     }
 
-    // Include empty folders only when no filters are active (search/game filter would hide them anyway)
-    const includeEmpty = !search.trim() && gameFilter === '__all__'
+    // Include empty folders only when no filters are active (search/game/uploader filters would hide them anyway)
+    const includeEmpty = !search.trim() && gameFilter === '__all__' && uploaderFilter === '__all__'
     const allFolders = includeEmpty ? [...new Set([...folders, ...filesByFolder.keys()])] : [...filesByFolder.keys()]
 
     // Build [folder, files] pairs then sort folder groups by the "best" file
@@ -542,6 +676,8 @@ export default function VideoFileManager({ setAlert }) {
           return mul * ((a.size || 0) + (a.derived_size || 0) - ((b.size || 0) + (b.derived_size || 0)))
         case 'duration':
           return mul * ((a.duration || 0) - (b.duration || 0))
+        case 'uploader':
+          return mul * uploaderSortKey(a.uploader).localeCompare(uploaderSortKey(b.uploader))
         case 'date':
           return mul * (new Date(a.created_at || 0) - new Date(b.created_at || 0))
         default:
@@ -549,7 +685,7 @@ export default function VideoFileManager({ setAlert }) {
       }
     })
     return pairs
-  }, [filteredFiles, folders, folderFilter, sortColumn, sortDir, search, gameFilter])
+  }, [filteredFiles, folders, folderFilter, sortColumn, sortDir, search, gameFilter, uploaderFilter])
 
   const filteredIds = useMemo(() => new Set(filteredFiles.map((f) => f.video_id)), [filteredFiles])
 
@@ -632,7 +768,7 @@ export default function VideoFileManager({ setAlert }) {
       setActionLoading(true)
       try {
         const { data } = await Api().post(endpoint, body)
-        const updatedCount = (data.updated ?? data.moved ?? data.deleted ?? []).length
+        const updatedCount = data.updated_videos ?? (data.updated ?? data.moved ?? data.deleted ?? []).length
         const errorCount = (data.errors ?? []).length
         if (errorCount > 0) {
           setAlert({
@@ -748,6 +884,15 @@ export default function VideoFileManager({ setAlert }) {
   const handleRemoveCrop = async () => {
     const ok = await runBulkAction('/api/admin/files/bulk-remove-crop', { video_ids: [...selected] }, 'Removed crop')
     if (ok) setRemoveCropDialogOpen(false)
+  }
+
+  const handleSetUploader = async () => {
+    const ok = await runBulkAction(
+      '/api/admin/files/bulk-set-uploader',
+      { video_ids: [...selected], username: uploaderChoice },
+      uploaderChoice ? `Attributed to ${uploaderChoice}` : 'Uploader cleared',
+    )
+    if (ok) setUploaderDialogOpen(false)
   }
 
   const handleSetPrivacy = async (isPrivate) => {
@@ -875,20 +1020,10 @@ export default function VideoFileManager({ setAlert }) {
     )
   }
 
-  // Base columns: checkbox + name + size + visible data columns
-  // checkbox(1) + name(1) + size(1) + total_size(1) + duration(1) + resolution(1) + transcodes(1) + cropped(1) + privacy(1) + date(1) = 10
-  // minus hidden columns
-  const visibleDataCols = [
-    'Duration',
-    'Resolution',
-    'Transcodes',
-    'Cropped',
-    'Privacy',
-    'Password',
-    'Date',
-    'Total Size',
-  ].filter((c) => !hiddenColumns.has(c))
-  const COL_SPAN = 4 + visibleDataCols.length // checkbox + privacy spacer + name + size + visible toggleable cols
+  // Base columns: checkbox + privacy spacer + name + size, plus whichever toggleable columns are visible.
+  // Derived from TOGGLEABLE_COLUMNS so a new column cannot leave the folder rows one cell short.
+  const visibleDataCols = TOGGLEABLE_COLUMNS.filter((c) => !hiddenColumns.has(c))
+  const COL_SPAN = 4 + visibleDataCols.length
 
   const renamePreviewFiles = selectedFiles.slice(0, 3)
 
@@ -941,6 +1076,26 @@ export default function VideoFileManager({ setAlert }) {
                     }}
                   >
                     <DriveFileMoveIcon sx={{ fontSize: 20 }} />
+                  </IconButton>
+                </span>
+              </Tooltip>
+              <Tooltip title="Set uploader">
+                <span>
+                  <IconButton
+                    size="small"
+                    disabled={onlyEmptyFoldersSelected}
+                    onClick={() => {
+                      setUploaderChoice(null)
+                      setUploaderDialogOpen(true)
+                    }}
+                    sx={{
+                      border: '1px solid #3399FF44',
+                      borderRadius: 1,
+                      color: '#7FBFFF',
+                      '&:hover': { bgcolor: '#3399FF12' },
+                    }}
+                  >
+                    <PersonIcon sx={{ fontSize: 20 }} />
                   </IconButton>
                 </span>
               </Tooltip>
@@ -1111,6 +1266,28 @@ export default function VideoFileManager({ setAlert }) {
                       }}
                     >
                       Move
+                    </Button>
+                  </span>
+                </Tooltip>
+                <Tooltip title="Attribute selected files to a user">
+                  <span>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      disabled={onlyEmptyFoldersSelected}
+                      startIcon={<PersonIcon />}
+                      onClick={() => {
+                        setUploaderChoice(null)
+                        setUploaderDialogOpen(true)
+                      }}
+                      sx={{
+                        textTransform: 'none',
+                        borderColor: '#3399FF44',
+                        color: '#7FBFFF',
+                        '&:hover': { borderColor: '#3399FF99', bgcolor: '#3399FF12' },
+                      }}
+                    >
+                      Uploader
                     </Button>
                   </span>
                 </Tooltip>
@@ -1296,7 +1473,7 @@ export default function VideoFileManager({ setAlert }) {
           {/* Row 1: search full width */}
           <TextField
             size="small"
-            placeholder="Search by name or title…"
+            placeholder="Search by name, title or uploader…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             fullWidth
@@ -1346,7 +1523,20 @@ export default function VideoFileManager({ setAlert }) {
                 />
               </Box>
             )}
+            {uniqueUploaders.length > 0 && (
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Select
+                  options={uploaderFilterOptions}
+                  value={uploaderFilterValue}
+                  onChange={(opt) => setUploaderFilter(opt.value)}
+                  styles={selectFolderTheme}
+                  isSearchable={false}
+                  components={{ SingleValue: MarqueeSingleValue, Option: MarqueeOption }}
+                />
+              </Box>
+            )}
           </Box>
+          {unattributedChip && <Box sx={{ display: 'flex' }}>{unattributedChip}</Box>}
           {/* Row 3: utility buttons */}
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', maxWidth: '100%' }}>
             <Tooltip title="Create a new empty folder in /videos">
@@ -1411,7 +1601,7 @@ export default function VideoFileManager({ setAlert }) {
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
           <TextField
             size="small"
-            placeholder="Search by name or title…"
+            placeholder="Search by name, title or uploader…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             InputProps={{
@@ -1466,6 +1656,21 @@ export default function VideoFileManager({ setAlert }) {
               />
             </Box>
           )}
+
+          {uniqueUploaders.length > 0 && (
+            <Box sx={{ minWidth: 175 }}>
+              <Select
+                options={uploaderFilterOptions}
+                value={uploaderFilterValue}
+                onChange={(opt) => setUploaderFilter(opt.value)}
+                styles={selectFolderTheme}
+                isSearchable={false}
+                components={{ SingleValue: MarqueeSingleValue, Option: MarqueeOption }}
+              />
+            </Box>
+          )}
+
+          {unattributedChip}
 
           <Tooltip title="Create a new empty folder in /videos">
             <OutlinedIconButton
@@ -1608,12 +1813,12 @@ export default function VideoFileManager({ setAlert }) {
                 !hiddenColumns.has('Resolution') && {
                   col: null,
                   label: 'Resolution',
-                  sx: { width: 80, whiteSpace: 'nowrap' },
+                  sx: { width: 110, whiteSpace: 'nowrap' },
                 },
                 !hiddenColumns.has('Transcodes') && {
                   col: null,
                   label: 'Transcodes',
-                  sx: { width: 155, minWidth: 155, whiteSpace: 'nowrap' },
+                  sx: { width: 195, minWidth: 195, whiteSpace: 'nowrap' },
                 },
                 !hiddenColumns.has('Cropped') && {
                   col: null,
@@ -1629,6 +1834,11 @@ export default function VideoFileManager({ setAlert }) {
                   col: null,
                   label: 'Password',
                   sx: { width: 75, whiteSpace: 'nowrap' },
+                },
+                !hiddenColumns.has('Uploader') && {
+                  col: 'uploader',
+                  label: 'Uploader',
+                  sx: { width: 170, minWidth: 170, whiteSpace: 'nowrap' },
                 },
                 !hiddenColumns.has('Date') && {
                   col: 'date',
@@ -2199,6 +2409,33 @@ export default function VideoFileManager({ setAlert }) {
             sx={{ textTransform: 'none' }}
           >
             {actionLoading ? 'Applying…' : 'Apply'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ── Set Uploader modal ── */}
+      <Dialog
+        open={uploaderDialogOpen}
+        onClose={() => !actionLoading && setUploaderDialogOpen(false)}
+        fullWidth
+        maxWidth="xs"
+        PaperProps={{ sx: dialogPaperSx }}
+      >
+        <DialogTitle sx={dialogTitleSx}>Set uploader</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ color: '#FFFFFFAA', fontSize: 13.5, mb: 2 }}>
+            Attribute {selected.size} selected item{selected.size === 1 ? '' : 's'} to an account.
+            This is how library content indexed from disk gets an owner, so it appears on their
+            profile and comes under their edit and delete permissions.
+          </DialogContentText>
+          <UploaderPicker value={uploaderChoice} onChange={setUploaderChoice} disabled={actionLoading} />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2, gap: 1 }}>
+          <Button onClick={() => setUploaderDialogOpen(false)} disabled={actionLoading} sx={{ color: '#B2BAC2' }}>
+            Cancel
+          </Button>
+          <Button onClick={handleSetUploader} variant="contained" disabled={actionLoading}>
+            {actionLoading ? 'Applying...' : 'Apply'}
           </Button>
         </DialogActions>
       </Dialog>

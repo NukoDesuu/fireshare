@@ -6,11 +6,12 @@ import sys
 import click
 from datetime import datetime
 from flask import current_app, request
-from fireshare import create_app, db, util, logger
+from fireshare import create_app, db, util, logger, permissions
 from fireshare.models import User, Video, VideoInfo, FolderRule, VideoGameLink, VideoTagLink, Image, ImageInfo, ImageGameLink, ImageTagLink, ImageFolderRule, MediaFolder
 from werkzeug.security import generate_password_hash
 from pathlib import Path
 from sqlalchemy import func
+from sqlalchemy.exc import InvalidRequestError
 import time
 import requests
 import re
@@ -139,10 +140,10 @@ def send_discord_webhook(webhook_url=None, video_url=None):
     payload = {
         "content": video_url,
         "username": "Fireshare",
-        "avatar_url": "https://github.com/ShaneIsrael/fireshare/raw/develop/app/client/src/assets/logo_square.png",
+        "avatar_url": "https://github.com/fireshare-app/fireshare/raw/develop/app/client/src/assets/logo_square.png",
     }
     try:
-        response = requests.post(webhook_url, json=payload)
+        response = requests.post(webhook_url, json=payload, timeout=15)
         response.raise_for_status()
         print("Webhook sent successfully.")
         return {"status": "success", "message": "Webhook sent successfully."} 
@@ -155,7 +156,7 @@ def send_generic_webhook(webhook_url, video_url=None, custom_payload=None):
     if not payload and video_url:
         payload["content"] = video_url
     try:
-        response = requests.post(webhook_url, json=payload)     
+        response = requests.post(webhook_url, json=payload, timeout=15)
         response.raise_for_status()
         return {"status": "success", "code": response.status_code}  
     except requests.exceptions.RequestException as e:
@@ -173,7 +174,126 @@ def get_public_watch_url(video_id, config, host):
         return f"{host}/w/{video_id}"
     else:
         return print("--Unable to post to Discord--\nPlease check that your DOMAIN env variable is set correctly or that you have a shareable link domain set in your Admin settings.")
-    
+
+def _read_config():
+    with open(current_app.config['PATHS']['data'] / 'config.json') as f:
+        return json.load(f)
+
+def _has_webhook(config):
+    integrations = config.get("integrations", {})
+    return bool(integrations.get("discord_webhook_url") or integrations.get("generic_webhook_url"))
+
+def _webhooks_wait_for_transcodes(config):
+    """Whether new-video webhooks are held until the video's transcodes are made.
+
+    Only when transcodes are actually coming: with transcoding or automatic
+    transcoding off there is nothing to wait for, and the webhooks go out at once.
+    """
+    return bool(
+        config.get("integrations", {}).get("webhook_wait_for_transcodes", False)
+        and current_app.config.get('ENABLE_TRANSCODING')
+        and config.get("transcoding", {}).get("auto_transcode", True)
+    )
+
+_WEBHOOK_PLACEHOLDER = re.compile(r"\[\[(\w+)\]\]")
+
+# What the Test Webhook button fills the placeholders with, one per placeholder
+# that _generic_webhook_values fills for a real video.
+GENERIC_WEBHOOK_SAMPLE_VALUES = {
+    "video_url": "https://fireshare.test.worked",
+    "video_title": "Fireshare Test Video",
+    "video_description": "A test notification from Fireshare",
+    "uploader_name": "Fireshare",
+    "game_name": "Test Game",
+    "tags": "Test, Fireshare",
+}
+
+def fill_webhook_placeholders(payload, values):
+    """Substitute the [[placeholders]] in a generic webhook payload with values.
+
+    Done on the payload's JSON text so a placeholder can sit anywhere in a string.
+    Each value is JSON-escaped first, so a title with quotes or backslashes can't
+    break the payload, and all are substituted in one pass, so a value that itself
+    contains [[...]] is left as it is. Unknown placeholders are kept.
+    """
+    escaped = {name: json.dumps(str(value))[1:-1] for name, value in values.items()}
+    payload_str = json.dumps(payload or {})
+    payload_str = _WEBHOOK_PLACEHOLDER.sub(lambda m: escaped.get(m.group(1), m.group(0)), payload_str)
+    return json.loads(payload_str)
+
+def _generic_webhook_values(video_id, video_url):
+    """The generic webhook placeholder values for a video, "" for any it lacks."""
+    video = Video.query.filter_by(video_id=video_id).first()
+    info = video.info if video else None
+    games = [link.game.name for link in
+             VideoGameLink.query.filter_by(video_id=video_id).order_by(VideoGameLink.id).all() if link.game]
+    tags = [link.tag.name for link in
+            VideoTagLink.query.filter_by(video_id=video_id).order_by(VideoTagLink.id).all() if link.tag]
+    return {
+        "video_url": video_url or "",
+        "video_title": (info.title if info else None) or "",
+        "video_description": (info.description if info else None) or "",
+        "uploader_name": video.uploader.name if video and video.uploader else "",
+        "game_name": ", ".join(games),
+        "tags": ", ".join(tags),
+    }
+
+def _post_new_video_webhooks(video_id, config, domain):
+    integrations = config.get("integrations", {})
+    discord_webhook_url = integrations.get("discord_webhook_url")
+    generic_webhook_url = integrations.get("generic_webhook_url")
+    video_url = get_public_watch_url(video_id, config, domain)
+    if discord_webhook_url:
+        logger.info(f"Posting to Discord webhook for {video_id}")
+        send_discord_webhook(webhook_url=discord_webhook_url, video_url=video_url)
+    if generic_webhook_url:
+        logger.info(f"Posting to Generic webhook for {video_id}")
+        final_payload = fill_webhook_placeholders(
+            integrations.get("generic_webhook_payload"),
+            _generic_webhook_values(video_id, video_url),
+        )
+        send_generic_webhook(
+            webhook_url=generic_webhook_url,
+            video_url=video_url,
+            custom_payload=final_payload
+        )
+
+def _notify_new_video(video_id, config, domain):
+    """Post a newly added video to the webhooks, or hold it for its transcodes."""
+    if not _has_webhook(config):
+        return
+    if _webhooks_wait_for_transcodes(config):
+        logger.info(f"Holding webhooks for {video_id} until its transcodes are made")
+        VideoInfo.query.filter_by(video_id=video_id).update({"webhook_pending": True})
+        db.session.commit()
+    else:
+        _post_new_video_webhooks(video_id, config, domain)
+
+def _post_pending_webhooks(video_ids=None):
+    """Post the webhooks held back for video_ids, or for every held video when None.
+
+    Each one is claimed with a conditional update before posting, so two processes
+    that finish with the same video (an upload's own transcode run and a scheduled
+    one) post it only once.
+    """
+    pending = [row.video_id for row in
+               db.session.query(VideoInfo.video_id).filter(VideoInfo.webhook_pending.is_(True)).all()]
+    if video_ids is not None:
+        pending = [vid for vid in pending if vid in video_ids]
+    if not pending:
+        return
+    # Read now rather than when the video was added: the webhooks may have changed
+    # while it waited.
+    config = _read_config()
+    domain = current_app.config['DOMAIN']
+    for video_id in pending:
+        claimed = (VideoInfo.query
+                   .filter_by(video_id=video_id, webhook_pending=True)
+                   .update({"webhook_pending": False}, synchronize_session=False))
+        db.session.commit()
+        if claimed and _has_webhook(config):
+            _post_new_video_webhooks(video_id, config, domain)
+
 def _get_or_create_media_folder(folder_cache, dirname, media_type):
     """Get or create a MediaFolder for (dirname, media_type), using folder_cache to avoid duplicate queries/inserts."""
     key = (dirname, media_type)
@@ -248,6 +368,45 @@ def _reconcile_media_folders(media_type, model, snapshot):
         folder.updated_at = datetime.utcnow()
 
 
+def _resolve_uploader(user_id):
+    """Validate an --uploaded-by id against the user table.
+
+    The value originates server-side from current_user.id, but this runs as its
+    own process, so a stale or bogus id is checked rather than trusted: writing
+    an unknown id would leave media pointing at an account that never existed.
+    """
+    if user_id is None:
+        return None
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    exists = db.session.query(User.id).filter(User.id == user_id).first()
+    if not exists:
+        logger.warning(f"Ignoring --uploaded-by={user_id}: no such user")
+        return None
+    return user_id
+
+
+def _root_admin():
+    """The account that adopts media a library scan finds on disk.
+
+    A file that appeared in the media directory was put there by whoever runs
+    the server, so it is attributed to the bootstrap administrator: the
+    env-managed account, or on an install that predates that pin the lowest-id
+    local administrator, mirroring how create_app identifies it. None when no
+    administrator exists yet, in which case the media stays unowned and can be
+    adopted later from File Manager -> Uploader.
+    """
+    admin = User.query.filter_by(env_managed=True).first()
+    if not admin:
+        admin = (User.query
+                 .filter(User.admin.is_(True), User.password.isnot(None))
+                 .order_by(User.id)
+                 .first())
+    return admin
+
+
 @click.group()
 def cli():
     pass
@@ -261,12 +420,81 @@ def init_db():
 @cli.command()
 @click.option("--username", "-u", help="Username", required=True)
 @click.option("--password", "-p", help="Password", prompt=True, hide_input=True)
-def add_user(username, password):
+@click.option("--admin", is_flag=True, default=False, help="Create the account as an administrator.")
+@click.option("--preset", type=click.Choice(sorted(permissions.PRESETS)), default='contributor',
+              show_default=True, help="Permission preset for a non-admin account.")
+@click.option("--permissions", "permission_keys", default=None,
+              help="Comma-separated permission keys, overriding --preset. "
+                   f"Available: {', '.join(permissions.GRANTABLE_PERMISSIONS)}")
+def add_user(username, password, admin, preset, permission_keys):
+    """Create a local user account.
+
+    Accounts are non-admin by default. Prior to permissions being introduced this
+    command created administrators, because User.admin defaulted to True.
+    """
     with create_app().app_context():
-        new_user = User(username=username, password=generate_password_hash(password, method='pbkdf2:sha256'))
+        error = permissions.username_error(username)
+        if error:
+            click.echo(f"Error: {error}", err=True)
+            raise SystemExit(1)
+        username = permissions.normalize_username(username)
+
+        error = permissions.password_error(password)
+        if error:
+            click.echo(f"Error: {error}", err=True)
+            raise SystemExit(1)
+
+        if User.query.filter(func.lower(User.username) == username.lower()).first():
+            click.echo(f"Error: a user named {username} already exists.", err=True)
+            raise SystemExit(1)
+
+        if admin:
+            granted = []
+        elif permission_keys is not None:
+            requested = [k.strip() for k in permission_keys.split(',') if k.strip()]
+            granted = permissions.clean_permissions(requested)
+            unknown = sorted(set(requested) - set(granted))
+            if unknown:
+                click.echo(f"Error: unknown permission(s): {', '.join(unknown)}", err=True)
+                raise SystemExit(1)
+        else:
+            granted = list(permissions.PRESETS[preset])
+
+        new_user = User(
+            username=username,
+            password=generate_password_hash(password, method='pbkdf2:sha256'),
+            admin=admin,
+            permissions=permissions.serialize_permissions(granted),
+            created_at=datetime.utcnow(),
+        )
         db.session.add(new_user)
         db.session.commit()
-        click.echo(f"Created user {username}")
+        summary = 'administrator' if admin else permissions.describe_permissions(False, granted)
+        click.echo(f"Created user {username} ({summary})")
+
+
+@cli.command()
+def list_users():
+    """List local and directory accounts with their access level."""
+    with create_app().app_context():
+        users = User.query.order_by(User.id).all()
+        if not users:
+            click.echo("No users found.")
+            return
+        width = max(len(u.username or '') for u in users)
+        for u in users:
+            flags = []
+            if u.disabled:
+                flags.append('disabled')
+            if u.env_managed:
+                flags.append('env-managed')
+            if u.mfa_enabled:
+                flags.append('mfa')
+            if u.invite_token_hash:
+                flags.append('invite pending')
+            suffix = f"  [{', '.join(flags)}]" if flags else ''
+            access = permissions.describe_permissions(u.admin, u.granted_permissions)
+            click.echo(f"{(u.username or ''):<{width}}  {access}{suffix}")
 
 @cli.command()
 @click.option("--username", "-u", help="Username", required=True)
@@ -295,11 +523,8 @@ def scan_videos(root):
         config_file = open(paths["data"] / "config.json")
         config = json.load(config_file)
         video_config = config["app_config"]["video_defaults"]
-        discord_webhook_url = config["integrations"]["discord_webhook_url"]
-        generic_webhook_url = config["integrations"]["generic_webhook_url"]
-        generic_webhook_payload = config["integrations"]["generic_webhook_payload"]
         config_file.close()
-        
+
         if not video_links.is_dir():
             video_links.mkdir()
 
@@ -328,6 +553,7 @@ def scan_videos(root):
             logger.info(f"Skipped {skipped_count} transcoded video file(s)")
         
         video_rows = Video.query.all()
+        owner = _root_admin()
 
         # Snapshot existing folder assignments before reassigning, for reconciliation
         folder_snapshot = {vr.id: vr.folder_id for vr in video_rows}
@@ -365,12 +591,14 @@ def scan_videos(root):
                 created_at = datetime.fromtimestamp(os.path.getmtime(f"{videos_path}/{path}"))
                 updated_at = datetime.fromtimestamp(os.path.getmtime(f"{videos_path}/{path}"))
                 recorded_at = util.extract_date_from_file(vf)
-                v = Video(video_id=video_id, extension=vf.suffix, path=path, available=True, created_at=created_at, updated_at=updated_at, recorded_at=recorded_at, folder_id=folder.id if folder else None)
+                v = Video(video_id=video_id, extension=vf.suffix, path=path, available=True, created_at=created_at, updated_at=updated_at, recorded_at=recorded_at, folder_id=folder.id if folder else None, uploaded_by=owner.id if owner else None)
                 logger.info(f"Adding new Video {video_id} at {str(path)} (created {created_at.isoformat()}, updated {updated_at.isoformat()}, recorded {recorded_at.isoformat() if recorded_at else 'N/A'})")
                 new_videos.append(v)
 
         if new_videos:
             db.session.add_all(new_videos)
+            if owner:
+                logger.info(f"Attributed {len(new_videos)} newly indexed video(s) to '{owner.username}'")
         else:
             logger.info(f"No new videos found, checked {len(video_files)} files.")
         db.session.commit()
@@ -393,12 +621,31 @@ def scan_videos(root):
             db.session.add(info)
         db.session.commit()
 
+        # Auto-tag new videos based on folder rules, before the webhooks below so
+        # they can name the game
+        auto_tagged = set()
+        if new_videos:
+            folder_rules = {rule.folder_path: rule.game_id for rule in FolderRule.query.all()}
+            if folder_rules:
+                logger.info(f"Checking {len(new_videos)} new video(s) against {len(folder_rules)} folder rule(s)")
+            for nv in new_videos:
+                parts = nv.path.split('/')
+                if len(parts) > 1:
+                    folder = parts[0]
+                    if folder in folder_rules:
+                        game_id = folder_rules[folder]
+                        existing = VideoGameLink.query.filter_by(video_id=nv.video_id, game_id=game_id).first()
+                        if not existing:
+                            link = VideoGameLink(video_id=nv.video_id, game_id=game_id, created_at=datetime.utcnow())
+                            db.session.add(link)
+                        auto_tagged.add(nv.video_id)
+                        logger.info(f"[Folder Rule] Auto-tagged {nv.video_id} to game {game_id} (folder: {folder})")
+            if auto_tagged:
+                db.session.commit()
+                logger.info(f"Auto-tagged {len(auto_tagged)} video(s) via folder rules")
+
         # Generate metadata and posters for new videos, then fire webhooks
-        thumbnail_skip = current_app.config['THUMBNAIL_VIDEO_LOCATION'] or 0
-        if thumbnail_skip > 0 and thumbnail_skip <= 100:
-            thumbnail_skip = thumbnail_skip / 100
-        else:
-            thumbnail_skip = 0
+        thumbnail_skip = util.thumbnail_skip_fraction(current_app.config['THUMBNAIL_VIDEO_LOCATION'])
         processed_root = Path(current_app.config['PROCESSED_DIRECTORY'])
         for nv in new_videos:
             video_link_path = video_links / (nv.video_id + nv.extension)
@@ -425,50 +672,13 @@ def scan_videos(root):
             if not poster_path.exists():
                 if not derived_path.exists():
                     derived_path.mkdir(parents=True)
-                duration = nv_info.duration if nv_info else 0
-                poster_time = int((duration or 0) * thumbnail_skip)
-                util.create_poster(video_link_path, poster_path, poster_time)
+                source_path, source_duration = util.playback_source(nv_info, processed_root) if nv_info else (video_link_path, 0)
+                util.create_poster(source_path, poster_path, int(source_duration * thumbnail_skip))
             poster_ready = poster_path.exists() and poster_path.stat().st_size > 0
             if not poster_ready:
                 logger.warning(f"Skipping webhook for {nv.video_id}: poster not ready")
                 continue
-            video_url = get_public_watch_url(nv.video_id, config, domain)
-            if discord_webhook_url:
-                logger.info(f"Posting to Discord webhook for {nv.video_id}")
-                send_discord_webhook(webhook_url=discord_webhook_url, video_url=video_url)
-            if generic_webhook_url:
-                logger.info(f"Posting to Generic webhook for {nv.video_id}")
-                payload_str = json.dumps(generic_webhook_payload)
-                processed_payload_str = payload_str.replace("[[video_url]]", video_url or "")
-                final_payload = json.loads(processed_payload_str)
-                send_generic_webhook(
-                    webhook_url=generic_webhook_url,
-                    video_url=video_url,
-                    custom_payload=final_payload
-                )
-
-
-        # Auto-tag new videos based on folder rules
-        auto_tagged = set()
-        if new_videos:
-            folder_rules = {rule.folder_path: rule.game_id for rule in FolderRule.query.all()}
-            if folder_rules:
-                logger.info(f"Checking {len(new_videos)} new video(s) against {len(folder_rules)} folder rule(s)")
-            for nv in new_videos:
-                parts = nv.path.split('/')
-                if len(parts) > 1:
-                    folder = parts[0]
-                    if folder in folder_rules:
-                        game_id = folder_rules[folder]
-                        existing = VideoGameLink.query.filter_by(video_id=nv.video_id, game_id=game_id).first()
-                        if not existing:
-                            link = VideoGameLink(video_id=nv.video_id, game_id=game_id, created_at=datetime.utcnow())
-                            db.session.add(link)
-                        auto_tagged.add(nv.video_id)
-                        logger.info(f"[Folder Rule] Auto-tagged {nv.video_id} to game {game_id} (folder: {folder})")
-            if auto_tagged:
-                db.session.commit()
-                logger.info(f"Auto-tagged {len(auto_tagged)} video(s) via folder rules")
+            _notify_new_video(nv.video_id, config, domain)
 
         # Automatic game detection for new videos (skip already tagged)
         steamgriddb_api_key = config.get("integrations", {}).get("steamgriddb_api_key")
@@ -515,24 +725,18 @@ def scan_videos(root):
 @click.option("--tag-ids", help="comma-separated custom tag IDs to apply", required=False, default=None)
 @click.option("--game-id", type=int, help="game ID to apply", required=False, default=None)
 @click.option("--title", help="initial title for the video (defaults to filename stem)", required=False, default=None)
-def scan_video(ctx, path, tag_ids, game_id, title):
+@click.option("--uploaded-by", type=int, help="id of the user who uploaded this video", required=False, default=None)
+def scan_video(ctx, path, tag_ids, game_id, title, uploaded_by):
     with create_app().app_context():
         paths = current_app.config['PATHS']
         domain = current_app.config['DOMAIN']
         videos_path = paths["video"]
         video_links = paths["processed"] / "video_links"
-        thumbnail_skip = current_app.config['THUMBNAIL_VIDEO_LOCATION'] or 0
-        if thumbnail_skip > 0 and thumbnail_skip <= 100:
-            thumbnail_skip = thumbnail_skip / 100
-        else:
-            thumbnail_skip = 0
+        thumbnail_skip = util.thumbnail_skip_fraction(current_app.config['THUMBNAIL_VIDEO_LOCATION'])
         
         config_file = open(paths["data"] / "config.json")
         config = json.load(config_file)
         video_config = config["app_config"]["video_defaults"]
-        discord_webhook_url = config["integrations"]["discord_webhook_url"]
-        generic_webhook_url = config["integrations"]["generic_webhook_url"]
-        generic_webhook_payload = config["integrations"]["generic_webhook_payload"]
 
         config_file.close()
         
@@ -571,6 +775,7 @@ def scan_video(ctx, path, tag_ids, game_id, title):
                     updated_at = datetime.fromtimestamp(os.path.getmtime(f"{videos_path}/{path}"))
                     logger.debug(f"Updating Video {video_id}, updated_at={updated_at}")
                     db.session.query(Video).filter_by(video_id=existing.video_id).update({ "updated_at": updated_at })
+                db.session.commit()
             else:
                 created_at = datetime.fromtimestamp(os.path.getmtime(f"{videos_path}/{path}"))
                 updated_at = datetime.fromtimestamp(os.path.getmtime(f"{videos_path}/{path}"))
@@ -581,7 +786,7 @@ def scan_video(ctx, path, tag_ids, game_id, title):
                 dirname = os.path.dirname(path)
                 top_level = dirname.split(os.sep)[0] if dirname else None
                 folder = _get_or_create_media_folder({}, top_level, "video") if top_level else None
-                v = Video(video_id=video_id, extension=video_file.suffix, path=path, available=True, created_at=created_at, updated_at=updated_at, recorded_at=recorded_at, folder_id=folder.id if folder else None)
+                v = Video(video_id=video_id, extension=video_file.suffix, path=path, available=True, created_at=created_at, updated_at=updated_at, recorded_at=recorded_at, folder_id=folder.id if folder else None, uploaded_by=_resolve_uploader(uploaded_by))
                 logger.info(f"Adding new Video {video_id} at {str(path)} (created {created_at.isoformat()}, updated {updated_at.isoformat()}, recorded {recorded_at.isoformat() if recorded_at else 'N/A'})")
                 db.session.add(v)
                 fd = os.open(str(video_links.absolute()), os.O_DIRECTORY)
@@ -648,14 +853,13 @@ def scan_video(ctx, path, tag_ids, game_id, title):
                 derived_path = Path(processed_root, "derived", info.video_id)
                 video_path = Path(processed_root, "video_links", info.video_id + video_file.suffix)
                 if video_path.exists():
-                    
+                    source_path, source_duration = util.playback_source(info, processed_root)
                     poster_path = Path(derived_path, "poster.jpg")
                     should_create_poster = not poster_path.exists()
                     if should_create_poster:
                         if not derived_path.exists():
                             derived_path.mkdir(parents=True)
-                        poster_time = int((info.duration or 0) * thumbnail_skip)
-                        poster_ok = util.create_poster(video_path, derived_path / "poster.jpg", poster_time)
+                        poster_ok = util.create_poster(source_path, derived_path / "poster.jpg", int(source_duration * thumbnail_skip))
                         if not poster_ok:
                             logger.warning(f"Could not generate poster for video {info.video_id}")
                     else:
@@ -665,28 +869,13 @@ def scan_video(ctx, path, tag_ids, game_id, title):
                     if tag_ids:
                         boomerang_path = derived_path / "boomerang-preview.mp4"
                         if not boomerang_path.exists():
-                            util.create_boomerang_preview(video_path, boomerang_path)
+                            util.create_boomerang_preview(source_path, boomerang_path)
 
                     poster_ready = poster_path.exists() and poster_path.stat().st_size > 0
-                    if discord_webhook_url and poster_ready:
-                        logger.info(f"Posting to Discord webhook")
-                        video_url = get_public_watch_url(video_id, config, domain)
-                        send_discord_webhook(webhook_url=discord_webhook_url, video_url=video_url)
-                    elif discord_webhook_url and not poster_ready:
-                        logger.warning(f"Skipping Discord webhook for {video_id}: poster not ready")
-
-                    if generic_webhook_url and poster_ready:
-                        logger.info(f"Posting to Generic webhook")
-                        video_url = get_public_watch_url(video_id, config, domain)
-                        payload_str = json.dumps(generic_webhook_payload)
-                        #Replaces plain text json [[video_url]] with the real video_url python var
-                        processed_payload_str = payload_str.replace("[[video_url]]", video_url or "")
-                        final_payload = json.loads(processed_payload_str)
-                        send_generic_webhook(
-                            webhook_url=generic_webhook_url,
-                            video_url=video_url,
-                            custom_payload=final_payload
-                        )
+                    if poster_ready:
+                        _notify_new_video(video_id, config, domain)
+                    elif _has_webhook(config):
+                        logger.warning(f"Skipping webhooks for {video_id}: poster not ready")
 
                     if current_app.config.get('ENABLE_TRANSCODING'):
                         auto_transcode = config.get('transcoding', {}).get('auto_transcode', True)
@@ -770,10 +959,31 @@ def sync_metadata(video):
                 v.duration = duration
                 v.width = width
                 v.height = height
+                v.is_hdr = util.is_hdr_stream(vcodec)
                 db.session.add(v)
                 db.session.commit()
             else:
                 logger.warning(f"Missing or invalid symlink at {vpath} to video {v.video_id} (original location: {v.video.path})")
+
+@cli.command()
+@click.option("--all", "all_videos", is_flag=True, help="Re-check every video, not only those never checked")
+def detect_hdr(all_videos):
+    """Flag HDR videos from the colour tags sync-metadata already stored."""
+    with create_app().app_context():
+        query = VideoInfo.query.filter(VideoInfo.info != None)
+        if not all_videos:
+            query = query.filter(VideoInfo.is_hdr == None)
+        videos = query.all()
+        flagged = 0
+        for v in videos:
+            try:
+                v.is_hdr = util.is_hdr_stream(v.vcodec)
+            except (IndexError, TypeError, ValueError):
+                v.is_hdr = False
+            flagged += 1 if v.is_hdr else 0
+        if videos:
+            db.session.commit()
+            logger.info(f"Checked {len(videos):,} video(s) for HDR, {flagged:,} flagged")
 
 @cli.command()
 def create_web_videos():
@@ -829,8 +1039,8 @@ def create_posters(regenerate, skip):
             if should_create_poster:
                 if not derived_path.exists():
                     derived_path.mkdir(parents=True)
-                poster_time = int((vi.duration or 0) * skip)
-                util.create_poster(video_path, derived_path / "poster.jpg", poster_time)
+                source_path, source_duration = util.playback_source(vi, processed_root)
+                util.create_poster(source_path, derived_path / "poster.jpg", int(source_duration * skip))
             else:
                 logger.debug(f"Skipping creation of poster for video {vi.video_id} because it exists at {str(poster_path)}")
 
@@ -856,7 +1066,7 @@ def create_boomerang_posters(regenerate):
             if should_create_poster:
                 if not derived_path.exists():
                     derived_path.mkdir(parents=True)
-                util.create_boomerang_preview(video_path, poster_path)
+                util.create_boomerang_preview(util.playback_source(vi, processed_root)[0], poster_path)
             else:
                 logger.debug(f"Skipping creation of boomerang poster for video {vi.video_id} because it already exists")
 
@@ -920,6 +1130,10 @@ def transcode_videos(regenerate, video, include_corrupt):
             # Get videos to transcode
             vinfos = VideoInfo.query.filter(VideoInfo.video_id==video).all() if video else VideoInfo.query.all()
 
+            # Webhooks held for these videos are posted once this run is done with
+            # them. A video added after this point waits for the run that covers it.
+            covered_ids = {vi.video_id for vi in vinfos}
+
             # Filter out corrupt videos unless explicitly included
             corrupt_videos = set(get_all_corrupt_videos())
             if not include_corrupt and not video:
@@ -928,6 +1142,84 @@ def transcode_videos(regenerate, video, include_corrupt):
                 skipped_count = original_count - len(vinfos)
                 if skipped_count > 0:
                     logger.info(f"Skipping {skipped_count} video(s) previously marked as corrupt. Use --include-corrupt to retry them.")
+
+            # HDR videos get their SDR copy first, and the transcodes are then made from
+            # it: one with an operator chosen but no copy yet (an interrupted save, or a
+            # server that lacked the filters at the time), and, with automatic tone
+            # mapping on, any HDR video nothing has been chosen for yet.
+            auto_tonemap = transcoding_config.get('auto_tonemap', False)
+            thumbnail_skip = util.thumbnail_skip_fraction(current_app.config['THUMBNAIL_VIDEO_LOCATION'])
+            tonemap_default = None
+            if auto_tonemap:
+                tonemap_default = util.resolve_tonemap_default(transcoding_config.get('tonemap_default', 'auto'))
+                if not tonemap_default:
+                    logger.warning("Automatic tone mapping is on, but this ffmpeg build has no tone map filters")
+            sdr_items = []
+            for vi in vinfos:
+                if not vi.is_hdr:
+                    continue
+                video_path = Path(processed_root, "video_links", vi.video_id + vi.video.extension)
+                if not video_path.exists():
+                    continue
+                derived_path = Path(processed_root, "derived", vi.video_id)
+                sdr_path = derived_path / f"{vi.video_id}-sdr.mp4"
+                if vi.tonemap_operator:
+                    if sdr_path.exists():
+                        if not vi.has_sdr:
+                            vi.has_sdr = True
+                            db.session.commit()
+                        continue
+                    if vi.sdr_error and not regenerate:
+                        continue  # failed before; saving the video again retries it
+                    sdr_items.append((vi, video_path, derived_path, sdr_path))
+                elif tonemap_default and vi.tonemap is None and not vi.has_sdr and not vi.sdr_error:
+                    # Never chosen for this video. A tone map removed on purpose is stored
+                    # as an explicit 'none' and is left alone.
+                    vi.tonemap = tonemap_default
+                    db.session.commit()
+                    sdr_items.append((vi, video_path, derived_path, sdr_path))
+            for idx, (vi, video_path, derived_path, sdr_path) in enumerate(sdr_items, 1):
+                util.write_transcoding_status(paths['data'], idx, len(sdr_items), vi.title, resolution='SDR')
+                derived_path.mkdir(parents=True, exist_ok=True)
+                with util.video_lock(vi.video_id, wait=False) as locked:
+                    if not locked:
+                        logger.info(f"Skipping SDR copy of {vi.video_id} - the video is being edited")
+                        continue
+                    try:
+                        db.session.refresh(vi)
+                    except InvalidRequestError:
+                        continue
+                    if not vi.tonemap_operator or sdr_path.exists():
+                        continue
+                    cropped_path = derived_path / f"{vi.video_id}-cropped.mp4"
+                    source_path = cropped_path if vi.has_crop and cropped_path.exists() else video_path
+                    logger.info(f"[{idx}/{len(sdr_items)}] Tone mapping {vi.video_id} to SDR with {vi.tonemap_operator} ({vi.video.path})")
+                    success, failure_reason = util.create_sdr_video(
+                        source_path, sdr_path, vi.tonemap_operator, use_gpu, encoder_preference,
+                        data_path=paths['data'], assume_pq=util.stream_needs_pq_assumed(vi.vcodec),
+                    )
+                    if success:
+                        vi.has_sdr = True
+                        vi.sdr_error = None
+                        # Whatever transcodes exist were made from the HDR source; they
+                        # are remade from the SDR copy below.
+                        for height in resolutions:
+                            transcode_path = derived_path / f"{vi.video_id}-{height}p.mp4"
+                            if transcode_path.exists():
+                                transcode_path.unlink()
+                            setattr(vi, f'has_{height}p', False)
+                        # The poster and hover preview were taken from the HDR source;
+                        # retake them from the copy that now plays.
+                        source_path, source_duration = util.playback_source(vi, processed_root)
+                        util.create_poster(source_path, derived_path / "poster.jpg", int(source_duration * thumbnail_skip))
+                        boomerang_path = derived_path / "boomerang-preview.mp4"
+                        if boomerang_path.exists():
+                            util.create_boomerang_preview(source_path, boomerang_path)
+                    else:
+                        vi.sdr_error = util.sdr_failure_message(failure_reason)
+                        logger.warning(f"SDR copy of {vi.video_id} failed: {vi.sdr_error}")
+                    db.session.add(vi)
+                    db.session.commit()
 
             # Build work queue: list of (video_info, height) tuples that actually need transcoding
             # Also reconcile has_* flags if outputs already exist on disk.
@@ -1008,23 +1300,36 @@ def transcode_videos(regenerate, video, include_corrupt):
                     )
                 logger.info("No videos need transcoding")
                 util.clear_transcoding_status(paths['data'])
+                _post_pending_webhooks(covered_ids)
                 return
 
-            # Remove any leftover *.mp4.tmp files from a previous run that crashed
-            # before the temp file could be renamed to its final location.
+            # Remove any leftover *.tmp.mp4 files from a previous run that crashed
+            # before the temp file could be renamed to its final location. One whose
+            # video is locked is a crop or transcode being written right now.
             derived_root = Path(processed_root, "derived")
             if derived_root.exists():
                 for tmp_file in derived_root.glob('**/*.tmp.mp4'):
-                    try:
-                        tmp_file.unlink()
-                        logger.info(f"Removed stale temp transcode file: {tmp_file}")
-                    except OSError as ex:
-                        logger.warning(f"Could not remove stale temp file {tmp_file}: {ex}")
+                    with util.video_lock(tmp_file.parent.name, wait=False) as locked:
+                        if not locked:
+                            continue
+                        try:
+                            tmp_file.unlink()
+                            logger.info(f"Removed stale temp transcode file: {tmp_file}")
+                        except OSError as ex:
+                            logger.warning(f"Could not remove stale temp file {tmp_file}: {ex}")
 
             # Track corrupt videos to skip remaining heights for that video
             corrupt_video_ids = set()
 
+            previous_video_id = None
             for idx, (vi, height, video_path, derived_path, transcode_path) in enumerate(work_items, 1):
+                # A video's qualities are queued together, so once the next video
+                # comes up the previous one's webhooks can go out, whether or not
+                # every transcode succeeded.
+                if previous_video_id is not None and previous_video_id != vi.video_id:
+                    _post_pending_webhooks({previous_video_id})
+                previous_video_id = vi.video_id
+
                 # Skip if this video was marked corrupt during this run
                 if vi.video_id in corrupt_video_ids:
                     continue
@@ -1037,26 +1342,56 @@ def transcode_videos(regenerate, video, include_corrupt):
 
                 has_attr = f'has_{height}p'
 
-                logger.info(f"[{idx}/{total_jobs}] Transcoding {vi.video_id} to {height}p ({vi.video.path})")
-                success, failure_reason = util.transcode_video_quality(
-                    video_path, transcode_path, height, use_gpu, None, encoder_preference,
-                    data_path=paths['data']
-                )
-                if success:
-                    setattr(vi, has_attr, True)
-                    if is_video_corrupt(vi.video_id):
-                        clear_video_corrupt(vi.video_id)
-                    db.session.add(vi)
-                    db.session.commit()
-                elif failure_reason == 'corruption':
-                    logger.warning(f"Skipping video {vi.video_id} {height}p transcode - source file appears corrupt")
-                    mark_video_corrupt(vi.video_id)
-                    corrupt_video_ids.add(vi.video_id)
-                else:
-                    logger.warning(f"Skipping video {vi.video_id} {height}p transcode - all encoders failed")
+                with util.video_lock(vi.video_id, wait=False) as locked:
+                    if not locked:
+                        # Its crop is being saved, which makes its own transcodes. Anything
+                        # still missing afterwards is picked up by the next run.
+                        logger.info(f"[{idx}/{total_jobs}] Skipping {vi.video_id} {height}p - its crop is being processed")
+                        continue
+
+                    # Re-read now the lock is held: a crop may have been saved, and its
+                    # transcodes made, since the work list was built.
+                    try:
+                        db.session.refresh(vi)
+                    except InvalidRequestError:
+                        continue  # deleted since the work list was built
+                    if transcode_path.exists() and not regenerate:
+                        continue
+                    # A cropped video's transcodes are made from the crop, as the crop
+                    # pipeline makes them. From the original they would play the whole
+                    # uncut video to anyone moved down to a lower quality.
+                    # Likewise a tone-mapped video's transcodes come from its SDR copy,
+                    # or every quality but the source would still play washed out.
+                    sdr_path = derived_path / f"{vi.video_id}-sdr.mp4"
+                    cropped_path = derived_path / f"{vi.video_id}-cropped.mp4"
+                    if vi.has_sdr and sdr_path.exists():
+                        source_path = sdr_path
+                    elif vi.has_crop and cropped_path.exists():
+                        source_path = cropped_path
+                    else:
+                        source_path = video_path
+
+                    logger.info(f"[{idx}/{total_jobs}] Transcoding {vi.video_id} to {height}p ({vi.video.path})")
+                    success, failure_reason = util.transcode_video_quality(
+                        source_path, transcode_path, height, use_gpu, None, encoder_preference,
+                        data_path=paths['data']
+                    )
+                    if success:
+                        setattr(vi, has_attr, True)
+                        if is_video_corrupt(vi.video_id):
+                            clear_video_corrupt(vi.video_id)
+                        db.session.add(vi)
+                        db.session.commit()
+                    elif failure_reason == 'corruption':
+                        logger.warning(f"Skipping video {vi.video_id} {height}p transcode - source file appears corrupt")
+                        mark_video_corrupt(vi.video_id)
+                        corrupt_video_ids.add(vi.video_id)
+                    else:
+                        logger.warning(f"Skipping video {vi.video_id} {height}p transcode - all encoders failed")
 
             util.clear_transcoding_status(paths['data'])
             logger.info("Transcoding complete")
+            _post_pending_webhooks(covered_ids)
         finally:
             util.remove_lock(paths['data'], _TRANSCODE_LOCK)
 
@@ -1071,11 +1406,7 @@ def bulk_import(ctx, root):
             return
         util.create_lock(paths["data"])
 
-        thumbnail_skip = current_app.config['THUMBNAIL_VIDEO_LOCATION'] or 0
-        if thumbnail_skip > 0 and thumbnail_skip <= 100:
-            thumbnail_skip = thumbnail_skip / 100
-        else:
-            thumbnail_skip = 0
+        thumbnail_skip = util.thumbnail_skip_fraction(current_app.config['THUMBNAIL_VIDEO_LOCATION'])
 
         timing = {}
         s = time.time()
@@ -1084,6 +1415,9 @@ def bulk_import(ctx, root):
         s = time.time()
         ctx.invoke(sync_metadata)
         timing['sync_metadata'] = time.time() - s
+        s = time.time()
+        ctx.invoke(detect_hdr)
+        timing['detect_hdr'] = time.time() - s
         s = time.time()
         ctx.invoke(create_posters, skip=thumbnail_skip)
         timing['create_posters'] = time.time() - s
@@ -1110,6 +1444,11 @@ def bulk_import(ctx, root):
                 timing['transcode_videos'] = time.time() - s
             else:
                 logger.info("Skipping automatic transcoding (auto_transcode is disabled in settings)")
+
+        # Webhooks held for transcodes that are no longer coming go out now: the
+        # wait, transcoding or automatic transcoding was turned off since.
+        if not _webhooks_wait_for_transcodes(_read_config()):
+            _post_pending_webhooks()
 
         logger.info(f"Finished bulk import. Timing info: {json.dumps(timing)}")
         util.clear_transcoding_status(paths['data'])
@@ -1148,6 +1487,7 @@ def scan_images(root):
         logger.info(f"Found {len(image_files)} image file(s)")
 
         image_rows = Image.query.all()
+        owner = _root_admin()
 
         # Snapshot existing folder assignments before reassigning, for reconciliation
         folder_snapshot = {ir.id: ir.folder_id for ir in image_rows}
@@ -1201,12 +1541,15 @@ def scan_images(root):
                 source_folder = rel_path.split('/')[0] if '/' in rel_path else None
                 img = Image(image_id=iid, extension=img_file.suffix, path=rel_path,
                             available=True, created_at=created_at, updated_at=updated_at,
-                            source_folder=source_folder, folder_id=folder_id)
+                            source_folder=source_folder, folder_id=folder_id,
+                            uploaded_by=owner.id if owner else None)
                 logger.info(f"Adding new Image {iid} at {rel_path}")
                 new_images.append(img)
 
         if new_images:
             db.session.add_all(new_images)
+            if owner:
+                logger.info(f"Attributed {len(new_images)} newly indexed image(s) to '{owner.username}'")
         db.session.commit()
 
         fd = os.open(str(image_links.absolute()), os.O_DIRECTORY)
@@ -1290,7 +1633,8 @@ def scan_images(root):
 @click.option("--game-id", type=int, help="Game ID to apply", required=False, default=None)
 @click.option("--tag-ids", help="Comma-separated custom tag IDs to apply", required=False, default=None)
 @click.option("--title", help="Initial title for the image", required=False, default=None)
-def scan_image(ctx, path, game_id, tag_ids, title):
+@click.option("--uploaded-by", type=int, help="id of the user who uploaded this image", required=False, default=None)
+def scan_image(ctx, path, game_id, tag_ids, title, uploaded_by):
     """Scan a single image file and index it."""
     with create_app().app_context():
         image_directory = current_app.config.get('IMAGE_DIRECTORY')
@@ -1355,7 +1699,7 @@ def scan_image(ctx, path, game_id, tag_ids, title):
             source_folder = rel_path.split('/')[0] if '/' in rel_path else None
             img = Image(image_id=iid, extension=img_file.suffix, path=rel_path,
                         available=True, created_at=created_at, updated_at=updated_at,
-                        source_folder=source_folder)
+                        source_folder=source_folder, uploaded_by=_resolve_uploader(uploaded_by))
             db.session.add(img)
             db.session.commit()
 
@@ -1409,11 +1753,16 @@ def scan_image(ctx, path, game_id, tag_ids, title):
 
 @cli.command()
 def migrate_game_assets():
-    """Convert any non-webp game assets to webp at 100% quality."""
+    """Convert any non-webp game assets to webp at 100% quality, and make
+    sure every asset directory is readable by nginx."""
+    import stat
     from PIL import Image as PILImage
 
     _ASSET_SLOTS = ['hero_1', 'hero_2', 'logo_1', 'icon_1']
     _NON_WEBP_EXTENSIONS = ['.png', '.jpg', '.jpeg']
+    # Same as api/custom_games.py. nginx serves these as its own user, so a
+    # directory only its owner can enter means every image in it 403s.
+    _WORLD_TRAVERSABLE = stat.S_IROTH | stat.S_IXOTH
 
     with create_app().app_context():
         paths = current_app.config['PATHS']
@@ -1427,9 +1776,19 @@ def migrate_game_assets():
         skipped = 0
         errors = 0
 
+        fixed_modes = 0
         for game_dir in sorted(game_assets_base.iterdir()):
             if not game_dir.is_dir():
                 continue
+            # Custom-game directories made before the fix were created 0700.
+            if (game_dir.stat().st_mode & _WORLD_TRAVERSABLE) != _WORLD_TRAVERSABLE:
+                try:
+                    os.chmod(game_dir, 0o755)
+                    fixed_modes += 1
+                    logger.info(f"migrate-game-assets: made {game_dir.name} readable by the web server")
+                except OSError as e:
+                    logger.error(f"migrate-game-assets: could not chmod {game_dir}: {e}")
+                    errors += 1
             for slot in _ASSET_SLOTS:
                 webp_path = game_dir / f'{slot}.webp'
                 if webp_path.exists():
@@ -1449,7 +1808,10 @@ def migrate_game_assets():
                             errors += 1
                         break
 
-        logger.info(f"migrate-game-assets: complete — {converted} converted, {skipped} already webp, {errors} errors")
+        logger.info(
+            f"migrate-game-assets: complete — {converted} converted, {skipped} already webp, "
+            f"{fixed_modes} directories made readable, {errors} errors"
+        )
 
 
 if __name__=="__main__":

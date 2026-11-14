@@ -13,15 +13,19 @@ from .. import db, logger
 from ..models import (
     Video, VideoInfo, VideoView, GameMetadata, VideoGameLink,
     Image, ImageInfo, ImageGameLink, ImageView,
-    GameSeries, GameCollection, GameCollectionLink,
+    CUSTOM_GAME_ID_BASE, GameSeries, GameCollection, GameCollectionLink,
 )
 from ..steamgrid import SteamGridDBClient
+from .. import permissions as P
 from . import api
+from .decorators import require_perm
+from .custom_games import search_custom_games, find_custom_game, is_custom_game_id
 from .helpers import (
     cancel_pending_transcode_jobs,
     delete_video_files,
     get_steamgriddb_api_key,
     login_required_unless_public_game_tag,
+    viewer_sees_private,
 )
 
 
@@ -80,23 +84,34 @@ def add_asset_cache_busters(game, data):
 
 
 @api.route('/api/steamgrid/search', methods=["GET"])
+@login_required
 def search_steamgrid():
     query = request.args.get('query')
     if not query:
         return Response(status=400, response='Query parameter is required.')
 
+    # A curator's own games come first. They are the ones SteamGridDB does not
+    # have yet, and they are still searchable when no API key is configured.
+    custom = search_custom_games(query)
+
     api_key = get_steamgriddb_api_key()
     if not api_key:
-        return Response(status=503, response='SteamGridDB API key not configured.')
+        return jsonify(custom)
 
     client = SteamGridDBClient(api_key)
 
     results = client.search_games(query)
-    return jsonify(results)
+    return jsonify(custom + results)
 
 
 @api.route('/api/steamgrid/game/<int:game_id>/assets', methods=["GET"])
+@login_required
 def get_steamgrid_assets(game_id):
+    custom = find_custom_game(game_id)
+    if custom:
+        data = game_json_with_assets(custom)
+        return jsonify({k: data.get(k) for k in ('hero_url', 'logo_url', 'icon_url')})
+
     api_key = get_steamgriddb_api_key()
     if not api_key:
         return Response(status=503, response='SteamGridDB API key not configured.')
@@ -108,7 +123,12 @@ def get_steamgrid_assets(game_id):
 
 
 @api.route('/api/steamgrid/game/<int:game_id>/assets/options', methods=["GET"])
+@login_required
 def get_steamgrid_asset_options(game_id):
+    if is_custom_game_id(game_id):
+        # Custom artwork is uploaded, not picked from a pool.
+        return jsonify({'heroes': [], 'logos': [], 'icons': []})
+
     api_key = get_steamgriddb_api_key()
     if not api_key:
         return Response(status=503, response='SteamGridDB API key not configured.')
@@ -119,7 +139,7 @@ def get_steamgrid_asset_options(game_id):
 
 
 @api.route('/api/games/<int:steamgriddb_id>/assets', methods=["PUT"])
-@login_required
+@require_perm(P.MANAGE_GAMES)
 def update_game_asset(steamgriddb_id):
     data = request.get_json()
     if not data:
@@ -209,10 +229,10 @@ def get_games():
         ImageGameLink.image_id == Image.image_id
     )
 
-    if current_user.is_authenticated:
-        # Show games that have at least one linked video OR image, plus every
-        # custom game (so a just-created custom game with no links is visible
-        # to the person who made it).
+    if viewer_sees_private():
+        # Show games that have at least one linked video OR image. Custom games
+        # are always listed: someone just added one by hand, and it has to be
+        # visible to link media to, and to edit or delete.
         games = (
             db.session.query(GameMetadata)
             .filter(or_(has_video, has_image, GameMetadata.is_custom.is_(True)))
@@ -301,6 +321,11 @@ def create_game():
             existing_game.updated_at = datetime.utcnow()
             db.session.commit()
         return jsonify(existing_game.json()), 200
+
+    if is_custom_game_id(data['steamgriddb_id']):
+        # The id is in the custom range but no such game exists any more, so there
+        # is nothing upstream to fetch it from.
+        return Response(status=404, response='Custom game not found.')
 
     paths = current_app.config['PATHS']
     game_assets_dir = paths['data'] / 'game_assets'
@@ -529,7 +554,7 @@ def get_game_asset(game_key, filename):
             asset_path = found
 
     # Only SteamGridDB-backed games (numeric key) get a re-download attempt.
-    if not asset_path.exists() and str(game_key).lstrip('-').isdigit():
+    if not asset_path.exists() and str(game_key).lstrip('-').isdigit() and not is_custom_game_id(int(game_key)):
         steamgriddb_id = int(game_key)
         logger.warning(f"{filename} missing for game {steamgriddb_id}")
         api_key = get_steamgriddb_api_key()
@@ -574,7 +599,7 @@ def get_game_videos(game_key):
         if not link.video:
             continue
 
-        if not current_user.is_authenticated:
+        if not viewer_sees_private():
             # Only show available, non-private videos to public users
             if not link.video.available:
                 continue
@@ -599,7 +624,7 @@ def get_game_images(game_key):
     for link in ImageGameLink.query.filter_by(game_id=game.id).all():
         if not link.image:
             continue
-        if not current_user.is_authenticated:
+        if not viewer_sees_private():
             if not link.image.available:
                 continue
             if not link.image.info or link.image.info.private:
@@ -612,7 +637,7 @@ def get_game_images(game_key):
 
 
 @api.route('/api/games/<game_key>', methods=["DELETE"])
-@login_required
+@require_perm(P.MANAGE_GAMES)
 def delete_game(game_key):
     """
     Delete a game and optionally all associated videos.
@@ -892,3 +917,7 @@ def set_game_collections(game_key):
             db.session.add(GameCollectionLink(collection_id=cid, game_id=game.id))
     db.session.commit()
     return jsonify(game.json())
+
+
+def game_json_with_assets(game):
+    return add_asset_cache_busters(game, game.json())

@@ -12,17 +12,20 @@ from flask import current_app, jsonify, request, Response
 from flask_login import login_required, current_user
 from werkzeug.security import generate_password_hash
 
+from sqlalchemy import func
+
 from .. import db, logger, util
 from ..models import Video, VideoInfo, VideoView, GameMetadata, VideoGameLink, VideoTagLink, Image, ImageInfo, ImageGameLink, ImageTagLink, ImageView, TranscodeJob, MediaFolder
+from .. import permissions as perms
 from . import api
-from .helpers import cancel_pending_transcode_jobs, delete_video_files
+from .helpers import cancel_pending_transcode_jobs, delete_video_files, resolve_media_subfolder
 from .transcoding import _is_pid_running
 from .scan import _game_scan_state
-from .decorators import demo_restrict
+from .decorators import admin_required, demo_restrict
 
 
 @api.route('/api/admin/config', methods=["GET", "PUT"])
-@login_required
+@admin_required
 def get_or_update_config():
     paths = current_app.config['PATHS']
     demo_mode = current_app.config.get('DEMO_MODE', False)
@@ -65,7 +68,7 @@ def get_or_update_config():
 
 
 @api.route('/api/admin/warnings', methods=["GET"])
-@login_required
+@admin_required
 def get_warnings():
     warnings = current_app.config['WARNINGS']
     if request.method == 'GET':
@@ -78,6 +81,9 @@ def get_warnings():
 @api.route('/api/admin/stream')
 @login_required
 def admin_event_stream():
+    # Deliberately not admin-gated: the navbar transcoding and scan indicators
+    # subscribe to this for every signed-in user, and it carries progress counts
+    # rather than configuration. Same reasoning as /api/admin/transcoding/status.
     """SSE endpoint for real-time admin events (transcoding, etc.)."""
 
     # Capture config and app before entering generator (Flask context unavailable inside)
@@ -169,7 +175,7 @@ def admin_event_stream():
 
 
 @api.route('/api/admin/reset-database', methods=["POST"])
-@login_required
+@admin_required
 @demo_restrict
 def reset_database():
     """Reset selected video and game data while preserving config and user settings"""
@@ -367,11 +373,19 @@ def get_admin_files():
             'has_720p': v.info.has_720p if v.info else False,
             'has_1080p': v.info.has_1080p if v.info else False,
             'has_crop': v.info.has_crop if v.info else False,
+            'is_hdr': bool(v.info.is_hdr) if v.info else False,
+            'tonemap': v.info.tonemap_operator if v.info else None,
+            'has_sdr': bool(v.info.has_sdr) if v.info else False,
+            'sdr_error': v.info.sdr_error if v.info else None,
             'has_password': bool(v.info.password_hash) if v.info else False,
             'available': v.available,
             'created_at': v.created_at.isoformat() if v.created_at else None,
             'recorded_at': v.recorded_at.isoformat() if v.recorded_at else None,
             'game': game_map.get(v.video_id),
+            # Same shape the feeds use, so the file manager can render the byline
+            # with UploaderMention. Video.uploader is lazy="joined", so this costs
+            # no extra query.
+            'uploader': v.uploader.mention_json() if v.uploader else None,
         })
 
     return jsonify({'files': files, 'folders': folders})
@@ -456,7 +470,10 @@ def bulk_move_files():
 
     paths = current_app.config['PATHS']
     video_path = paths['video']
-    target_folder_path = video_path / target_folder
+    resolved = resolve_media_subfolder(video_path, target_folder)
+    if not resolved:
+        return Response(status=400, response=f"Folder '{target_folder}' is not inside the video directory.")
+    target_folder_path, target_folder = resolved
 
     if not target_folder_path.is_dir():
         return Response(status=400, response=f"Folder '{target_folder}' does not exist.")
@@ -471,7 +488,7 @@ def bulk_move_files():
 
         old_file_path = video_path / video.path
         filename = Path(video.path).name
-        new_path = f"{target_folder}/{filename}"
+        new_path = f"{target_folder}/{filename}" if target_folder else filename
         new_file_path = video_path / new_path
 
         if old_file_path.resolve() == new_file_path.resolve():
@@ -491,7 +508,12 @@ def bulk_move_files():
             os.symlink(new_file_path.absolute(), link_path)
 
             video.path = new_path
-            video.folder_id = _get_or_create_media_folder(target_folder.split('/')[0], "video").id
+            # Media sitting directly in the root carries no folder row, matching how
+            # the disk scan records it.
+            video.folder_id = (
+                _get_or_create_media_folder(target_folder.split('/')[0], "video").id
+                if target_folder else None
+            )
 
             from ..models import FolderRule
             folder_rule = FolderRule.query.filter_by(folder_path=target_folder).first()
@@ -958,6 +980,8 @@ def get_admin_image_files():
             'available': img.available,
             'created_at': img.created_at.isoformat() if img.created_at else None,
             'game': game_map.get(img.image_id),
+            # See the matching field in get_admin_files.
+            'uploader': img.uploader.mention_json() if img.uploader else None,
         })
 
     return jsonify({'files': files, 'folders': folders})
@@ -1039,7 +1063,10 @@ def bulk_move_images():
         return Response(status=503, response='IMAGE_DIRECTORY is not configured.')
 
     image_path = Path(image_directory)
-    target_folder_path = image_path / target_folder
+    resolved = resolve_media_subfolder(image_path, target_folder)
+    if not resolved:
+        return Response(status=400, response=f"Folder '{target_folder}' is not inside the image directory.")
+    target_folder_path, target_folder = resolved
     paths = current_app.config['PATHS']
 
     if not target_folder_path.is_dir():
@@ -1055,7 +1082,7 @@ def bulk_move_images():
 
         old_file_path = image_path / img.path
         filename = Path(img.path).name
-        new_path = f"{target_folder}/{filename}"
+        new_path = f"{target_folder}/{filename}" if target_folder else filename
         new_file_path = image_path / new_path
 
         if old_file_path.resolve() == new_file_path.resolve():
@@ -1075,7 +1102,10 @@ def bulk_move_images():
             os.symlink(new_file_path.absolute(), link_path)
 
             img.path = new_path
-            img.folder_id = _get_or_create_media_folder(target_folder.split('/')[0], "image").id
+            img.folder_id = (
+                _get_or_create_media_folder(target_folder.split('/')[0], "image").id
+                if target_folder else None
+            )
             db.session.commit()
             results['moved'].append(img_id)
         except Exception as e:
@@ -1239,3 +1269,100 @@ def delete_image_folder():
 
     db.session.commit()
     return jsonify(results)
+
+
+@api.route('/api/admin/files/bulk-set-uploader', methods=['POST'])
+@api.route('/api/admin/image-files/bulk-set-uploader', methods=['POST'])
+@login_required
+@demo_restrict
+def bulk_set_uploader():
+    """Attribute videos and/or images to a user, or clear their uploader.
+
+    Exists because everything indexed from disk before ownership was introduced
+    carries no uploader, so it appears on nobody's profile and is out of reach of
+    the edit_own / delete_own permissions. This is how an administrator adopts
+    that back-catalogue.
+    """
+    if not current_user.admin and not current_app.config.get('DEMO_MODE'):
+        return Response(status=403, response='Admin access required.')
+
+    from ..models import User
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return Response(status=400, response='Expected a JSON object body.')
+
+    video_ids = data.get('video_ids') or []
+    image_ids = data.get('image_ids') or []
+    if not isinstance(video_ids, list) or not isinstance(image_ids, list):
+        return Response(status=400, response='video_ids and image_ids must be lists.')
+    video_ids = [v for v in video_ids if isinstance(v, str)]
+    image_ids = [i for i in image_ids if isinstance(i, str)]
+    if not video_ids and not image_ids:
+        return Response(status=400, response='No media IDs provided.')
+
+    # An explicit null means "make this unattributed again", which is different
+    # from the key being absent.
+    if 'username' not in data:
+        return Response(status=400, response='A username (or null to clear) must be provided.')
+
+    raw_username = data.get('username')
+    user = None
+    if raw_username is not None:
+        username = perms.normalize_username(raw_username)
+        if username is None:
+            return Response(status=400, response='That username is not valid.')
+        user = User.query.filter(func.lower(User.username) == username.lower()).first()
+        if not user:
+            return Response(status=404, response='No such user.')
+        if user.disabled:
+            return Response(status=400, response='That account is disabled.')
+
+    owner_id = user.id if user else None
+
+    updated_videos = 0
+    if video_ids:
+        updated_videos = (Video.query
+                          .filter(Video.video_id.in_(video_ids))
+                          .update({'uploaded_by': owner_id}, synchronize_session=False))
+    updated_images = 0
+    if image_ids:
+        updated_images = (Image.query
+                          .filter(Image.image_id.in_(image_ids))
+                          .update({'uploaded_by': owner_id}, synchronize_session=False))
+    db.session.commit()
+
+    target = user.username if user else 'nobody'
+    logger.info(
+        f"Admin '{current_user.username}' attributed {updated_videos} video(s) and "
+        f"{updated_images} image(s) to {target}"
+    )
+
+    return jsonify({
+        'updated_videos': updated_videos,
+        'updated_images': updated_images,
+        'username': user.username if user else None,
+    })
+
+
+@api.route('/api/admin/uploaders', methods=['GET'])
+@login_required
+def list_uploader_candidates():
+    """Accounts an administrator can attribute media to, for the File Manager picker."""
+    if not current_user.admin and not current_app.config.get('DEMO_MODE'):
+        return Response(status=403, response='Admin access required.')
+
+    from ..models import User
+
+    users = User.query.filter(User.disabled == False).order_by(User.username).all()
+    unattributed_videos = Video.query.filter(Video.uploaded_by.is_(None)).count()
+    unattributed_images = Image.query.filter(Image.uploaded_by.is_(None)).count()
+
+    return jsonify({
+        'users': [
+            {'username': u.username, 'name': u.name, 'avatar_url': u.avatar_url()}
+            for u in users
+        ],
+        'unattributed_videos': unattributed_videos,
+        'unattributed_images': unattributed_images,
+    })
