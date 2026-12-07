@@ -21,7 +21,7 @@ const AttributesDisplay = ({ gameKey, values = {} }) => {
     const req = gameKey
       ? AttributeService.getGameAttributes(gameKey)
       : AttributeService.getFields().then((res) => ({
-          data: (res.data || []).filter((f) => !f.parent_key || f.parent_key !== 'game'),
+          data: (res.data || []).filter((f) => !f.game_scoped),
         }))
     req
       .then((res) => {

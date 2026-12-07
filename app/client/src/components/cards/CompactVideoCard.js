@@ -1,3 +1,6 @@
+import AttributeService from '../../services/AttributeService'
+import EditAttributesDialog from '../modal/EditAttributesDialog'
+import TuneIcon from '@mui/icons-material/Tune'
 import React from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Box, Chip, Typography, IconButton, Menu, MenuItem, ListItemIcon, Skeleton, Tooltip } from '@mui/material'
@@ -66,6 +69,9 @@ const CompactVideoCard = ({
         : 'Untitled'),
   )
   const [description, setDescription] = React.useState(video.info?.description || '')
+  const [updatedBadges, setUpdatedBadges] = React.useState(null)
+  React.useEffect(() => setUpdatedBadges(null), [attributeBadges])
+  const [attributeDialogOpen, setAttributeDialogOpen] = React.useState(false)
   const [menuAnchorEl, setMenuAnchorEl] = React.useState(null)
   const [detailsModalOpen, setDetailsModalOpen] = React.useState(false)
   const [deleteModalOpen, setDeleteModalOpen] = React.useState(false)
@@ -408,6 +414,16 @@ const CompactVideoCard = ({
 
   return (
     <>
+      {attributeDialogOpen && (
+        <EditAttributesDialog
+          mediaType="video"
+          id={video.video_id}
+          onClose={() => setAttributeDialogOpen(false)}
+          onSaved={() => AttributeService.attributeBadges('video', [video.video_id])
+            .then(({ data }) => setUpdatedBadges(data[video.video_id] || []))
+            .catch(() => {})}
+        />
+      )}
       <PasswordModal
         open={passwordModalOpen}
         onClose={() => setPasswordModalOpen(false)}
@@ -984,7 +1000,7 @@ const CompactVideoCard = ({
               </Box>
             )}
 
-            <AttributeBadges badges={attributeBadges} max={5} />
+            <AttributeBadges badges={updatedBadges ?? attributeBadges} max={5} />
             {/* Bottom meta row: recorded date and the uploader byline. Sharing one
                 row keeps card height identical whether or not media has an owner. */}
             {(video.recorded_at || (intVideo.uploader && !hideUploader)) && (
@@ -1067,6 +1083,13 @@ const CompactVideoCard = ({
               requiresAuth: true,
               hidden: !getSetting('ui_config')?.transcoding_enabled,
               onClick: handleTranscode,
+            },
+            {
+              label: 'Edit attributes',
+              Icon: TuneIcon,
+              color: '#FFFFFFE6',
+              requiresAuth: true,
+              onClick: () => setAttributeDialogOpen(true),
             },
             {
               label: 'Copy Link',

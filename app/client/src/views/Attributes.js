@@ -30,6 +30,7 @@ import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import GridViewIcon from '@mui/icons-material/GridView'
 import { AttributeService } from '../services'
+import GameAttributeSettings from '../components/game/GameAttributeSettings'
 import LoadingSpinner from '../components/ui/LoadingSpinner'
 import VideoCards from '../components/cards/VideoCards'
 import ImageCards from '../components/cards/ImageCards'
@@ -265,6 +266,7 @@ const Attributes = ({ authenticated, searchText }) => {
         )}
 
       <Box sx={{ p: 3 }}>
+        {authenticated && <GameAttributeSettings fields={fields} onChange={load} />}
         {filteredFields.length === 0 ? (
           <Box sx={{ textAlign: 'center', mt: 10 }}>
             <Typography sx={{ color: '#FFFFFF44', fontSize: 16 }}>
@@ -478,7 +480,7 @@ const Attributes = ({ authenticated, searchText }) => {
             </MuiSelect>
             <Typography sx={{ fontSize: 11, color: '#FFFFFF66', mt: 0.5 }}>
               {form.parent_key === 'game'
-                ? "Only settable once a clip's Game is set; options are scoped per game."
+                ? 'Enable this field and manage its choices in Game attributes.'
                 : form.parent_key
                   ? `Only settable once ${form.parent_key} has a value.`
                   : 'Can be set on any clip regardless of other fields.'}

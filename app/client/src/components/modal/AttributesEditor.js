@@ -39,15 +39,19 @@ import { labelSx, inputSx } from '../../common/modalStyles'
 const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) => {
   const [fields, setFields] = React.useState([])
   const [loading, setLoading] = React.useState(true)
+  const [error, setError] = React.useState(false)
   // fields the user has explicitly revealed this session (non-enum, still empty)
   const [revealed, setRevealed] = React.useState({})
 
-  const load = React.useCallback(() => {
+  React.useEffect(() => {
+    let cancelled = false
     setLoading(true)
+    setError(false)
+    setRevealed({})
     const req = gameKey
       ? AttributeService.getGameAttributes(gameKey)
       : AttributeService.getFields().then((res) => ({
-          data: (res.data || []).filter((f) => !f.parent_key || f.parent_key !== 'game'),
+          data: (res.data || []).filter((f) => !f.game_scoped),
         }))
     req
       .then(async (res) => {
@@ -60,8 +64,7 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
           const fetched = await Promise.all(
             needOptions.map((f) =>
               AttributeService.getFieldOptions(f.key)
-                .then((r) => [f.key, r.data || []])
-                .catch(() => [f.key, []]),
+                .then((r) => [f.key, r.data || []]),
             ),
           )
           const byKey = Object.fromEntries(fetched)
@@ -69,15 +72,12 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
             if (f.key in byKey) f.options = byKey[f.key]
           })
         }
-        setFields(list)
+        if (!cancelled) setFields(list)
       })
-      .catch(() => setFields([]))
-      .finally(() => setLoading(false))
+      .catch(() => { if (!cancelled) setError(true) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
   }, [gameKey])
-
-  React.useEffect(() => {
-    load()
-  }, [load])
 
   // `values[fieldKey]` for an enum field is either the server shape
   // ([{id, value}, ...], from GET .../attributes) or raw ids ([id, ...], right
@@ -126,17 +126,16 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
         prev.map((f) => (f.key === field.key ? { ...f, options: [...(f.options || []), opt] } : f)),
       )
       const current = optionIdsFor(field.key)
-      onChange(field.key, [...current, opt.id])
+      onChange(field.key, field.multi ? [...new Set([...current, opt.id])] : [opt.id])
     } catch (err) {
       console.error('Failed to add option:', err)
     }
   }
 
-  if (loading) return null
-  if (fields.length === 0) {
-    return gameKey ? null : (
-      <Typography sx={{ fontSize: 12, color: '#FFFFFF55' }}>
-        No attribute fields defined yet — add some from the Attributes page.
+  if (loading || error || !fields.length) {
+    return (
+      <Typography sx={{ fontSize: 13, color: '#FFFFFFAA' }}>
+        {loading ? 'Loading attributes…' : error ? 'Could not load attribute choices.' : 'No attributes are available for this item.'}
       </Typography>
     )
   }
@@ -144,7 +143,9 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
       {fields.map((field) => {
-        const locked = field.parent_key === 'game' && !gameKey
+        const parent = fields.find((item) => item.key === field.parent_key)
+        const locked = field.game_scoped && parent && !hasValue(parent)
+        const allowNewOptions = !field.game_scoped
         const isEnum = field.type === 'enum'
         const showInput = isEnum || locked || hasValue(field) || revealed[field.key]
 
@@ -178,7 +179,7 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
                     </Box>
                   )}
                   {locked && (
-                    <Tooltip title="Link a game first">
+                    <Tooltip title={`Set ${parent.label} first`}>
                       <LockIcon sx={{ fontSize: 12, opacity: 0.5 }} />
                     </Tooltip>
                   )}
@@ -235,7 +236,8 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
                   return (
                   <Autocomplete
                     multiple={field.multi}
-                    freeSolo
+                    freeSolo={allowNewOptions}
+                    openOnFocus
                     size="small"
                     options={enumOptions}
                     getOptionLabel={(o) => (typeof o === 'string' ? o : o.value)}
@@ -247,7 +249,7 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
                       )
                       const q = params.inputValue.trim()
                       if (
-                        q &&
+                        allowNewOptions && q &&
                         !opts.some(
                           (o) => (typeof o === 'string' ? o : o.value).toLowerCase() === q.toLowerCase(),
                         )
@@ -308,7 +310,7 @@ const AttributesEditor = ({ gameKey, values = {}, onChange, disabled = false }) 
                       <TextField
                         {...params}
                         size="small"
-                        placeholder={field.multi ? 'Search or add…' : 'Search…'}
+                        placeholder={allowNewOptions ? 'Search or add…' : 'Search choices…'}
                         sx={inputSx}
                       />
                     )}

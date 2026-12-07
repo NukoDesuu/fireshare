@@ -1,3 +1,5 @@
+import EditAttributesDialog from '../modal/EditAttributesDialog'
+import TuneIcon from '@mui/icons-material/Tune'
 import React from 'react'
 import { Box, Typography, IconButton, Menu, MenuItem, ListItemIcon, Skeleton } from '@mui/material'
 import LinkIcon from '@mui/icons-material/Link'
@@ -38,6 +40,7 @@ const CompactImageCard = ({
             .replace(/\.[^/.]+$/, '')
         : 'Untitled'),
   )
+  const [attributeDialogOpen, setAttributeDialogOpen] = React.useState(false)
   const [menuAnchorEl, setMenuAnchorEl] = React.useState(null)
   const [deleteModalOpen, setDeleteModalOpen] = React.useState(false)
   const [imgLoaded, setImgLoaded] = React.useState(false)
@@ -121,6 +124,13 @@ const CompactImageCard = ({
 
   return (
     <>
+      {attributeDialogOpen && (
+        <EditAttributesDialog
+          mediaType="image"
+          id={image.image_id}
+          onClose={() => setAttributeDialogOpen(false)}
+        />
+      )}
       <Box
         sx={{
           width: '100%',
@@ -453,6 +463,13 @@ const CompactImageCard = ({
           }}
         >
           {[
+            {
+              label: 'Edit attributes',
+              Icon: TuneIcon,
+              color: '#FFFFFFE6',
+              requiresAuth: true,
+              onClick: () => setAttributeDialogOpen(true),
+            },
             {
               label: 'Copy Link',
               Icon: LinkIcon,

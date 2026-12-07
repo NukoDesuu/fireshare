@@ -87,7 +87,27 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
   const [tags, setTags] = React.useState([])
   const [fields, setFields] = React.useState([])
   const [fieldOptions, setFieldOptions] = React.useState({}) // fieldKey -> [{id,value}]
+  const [gameOptions, setGameOptions] = React.useState({})
   const [maxDuration, setMaxDuration] = React.useState(600)
+  const selectedGameKeys = JSON.stringify(f.game_keys || [])
+
+  React.useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setGameOptions({})
+    Promise.all(JSON.parse(selectedGameKeys).map((key) =>
+      AttributeService.getGameAttributes(key).then(({ data }) => data).catch(() => []),
+    )).then((lists) => {
+      if (cancelled) return
+      const options = {}
+      for (const field of lists.flat()) {
+        if (!field.game_scoped || !field.options) continue
+        options[field.key] = [...(options[field.key] || []), ...field.options]
+      }
+      setGameOptions(options)
+    })
+    return () => { cancelled = true }
+  }, [open, selectedGameKeys])
 
   React.useEffect(() => {
     if (!open) return
@@ -100,7 +120,7 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
         const fl = r.data || []
         setFields(fl)
         // preload global (non game-scoped) enum options
-        fl.filter((x) => x.type === 'enum' && x.parent_key !== 'game').forEach((x) => {
+        fl.filter((x) => x.type === 'enum' && !x.game_scoped).forEach((x) => {
           AttributeService.getFieldOptions(x.key)
             .then((rr) => setFieldOptions((prev) => ({ ...prev, [x.key]: rr.data || [] })))
             .catch(() => {})
@@ -339,10 +359,14 @@ const FacetFilterDrawer = ({ open, onClose, mediaType, value, onChange, facets, 
         {/* Enum attributes */}
         {enumFields.map((field) => {
           const fac = enumFacet(field.key)
-          // options: prefer facet options (they're scoped to the result set), else global list
-          const opts = fac?.options
-            ? fac.options.map((o) => ({ id: o.option_id, value: o.value, count: o.count }))
-            : (fieldOptions[field.key] || []).map((o) => ({ id: o.id, value: o.value }))
+          const byId = new Map()
+          for (const option of (field.game_scoped ? gameOptions[field.key] : fieldOptions[field.key]) || []) {
+            byId.set(option.id, option)
+          }
+          for (const option of fac?.options || []) {
+            byId.set(option.option_id, { id: option.option_id, value: option.value, count: option.count })
+          }
+          const opts = [...byId.values()]
           const isEmpty = !!f.attributes[field.key]?.empty
           if (!opts.length && !isEmpty) return null
           const sel = f.attributes[field.key]?.option_ids || []

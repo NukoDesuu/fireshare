@@ -820,6 +820,7 @@ class GameAttribute(db.Model):
     label       = db.Column(db.String(64), nullable=True)   # override
     unit        = db.Column(db.String(16), nullable=True)
     sort_order  = db.Column(db.Integer, nullable=False, default=0)
+    enabled     = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
 
     field       = db.relationship("AttributeField")
 
@@ -828,6 +829,7 @@ class GameAttribute(db.Model):
         return {
             **f,
             "game_id": self.game_id,
+            "enabled": self.enabled,
             "label": self.label or f.get("label"),
             "unit": self.unit,
             "sort_order": self.sort_order,

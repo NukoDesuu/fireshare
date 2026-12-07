@@ -1,3 +1,6 @@
+import AttributeService from '../../services/AttributeService'
+import EditAttributesDialog from '../modal/EditAttributesDialog'
+import TuneIcon from '@mui/icons-material/Tune'
 import React from 'react'
 import { Box, Typography, IconButton, Menu, MenuItem, ListItemIcon, Skeleton, Tooltip } from '@mui/material'
 import LinkIcon from '@mui/icons-material/Link'
@@ -43,6 +46,9 @@ const MasonryImageCard = ({
             .replace(/\.[^/.]+$/, '')
         : 'Untitled'),
   )
+  const [updatedBadges, setUpdatedBadges] = React.useState(null)
+  React.useEffect(() => setUpdatedBadges(null), [attributeBadges])
+  const [attributeDialogOpen, setAttributeDialogOpen] = React.useState(false)
   const [menuAnchorEl, setMenuAnchorEl] = React.useState(null)
   const [deleteModalOpen, setDeleteModalOpen] = React.useState(false)
   const [imgLoaded, setImgLoaded] = React.useState(false)
@@ -382,7 +388,7 @@ const MasonryImageCard = ({
               ))}
             </Box>
           )}
-          <AttributeBadges badges={attributeBadges} max={5} />
+          <AttributeBadges badges={updatedBadges ?? attributeBadges} max={5} />
         </Box>
 
         {/* Selection overlay */}
@@ -431,6 +437,13 @@ const MasonryImageCard = ({
           },
         }}
       >
+        <MenuItem onClick={() => {
+          setMenuAnchorEl(null)
+          setAttributeDialogOpen(true)
+        }}>
+          <ListItemIcon><TuneIcon fontSize="small" /></ListItemIcon>
+          Edit attributes
+        </MenuItem>
         <MenuItem
           onClick={() => {
             setMenuAnchorEl(null)
@@ -444,6 +457,17 @@ const MasonryImageCard = ({
           Delete
         </MenuItem>
       </Menu>
+
+      {attributeDialogOpen && (
+        <EditAttributesDialog
+          mediaType="image"
+          id={image.image_id}
+          onClose={() => setAttributeDialogOpen(false)}
+          onSaved={() => AttributeService.attributeBadges('image', [image.image_id])
+            .then(({ data }) => setUpdatedBadges(data[image.image_id] || []))
+            .catch(() => {})}
+        />
+      )}
       <DeleteImageModal
         open={deleteModalOpen}
         onClose={handleDeleteClose}

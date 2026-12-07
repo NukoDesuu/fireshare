@@ -64,8 +64,16 @@ def _hierarchy_error(media_type, media_id, field):
     if top_parent_key != 'game':
         return None  # no game dependency anywhere in the chain
 
-    if _media_game_id(media_type, media_id) is None:
+    game_id = _media_game_id(media_type, media_id)
+    if game_id is None:
         return f'"{field.label}" requires a Game to be set on this {media_type} first.'
+    for ancestor in chain:
+        setting = GameAttribute.query.filter_by(game_id=game_id, field_key=ancestor.key).first()
+        legacy_option = None
+        if not setting and ancestor.parent_key == 'game' and ancestor.type == 'enum':
+            legacy_option = AttributeOption.query.filter_by(game_id=game_id, field_key=ancestor.key).first()
+        if not _game_field_enabled(ancestor, setting, legacy_option):
+            return f'"{ancestor.label}" is disabled for this game.'
 
     # every ancestor field (excluding the virtual 'game' node) must already
     # have a value on this media item
@@ -136,7 +144,10 @@ def _slug_key(raw):
 @api.route('/api/attribute-fields', methods=["GET"])
 def list_attribute_fields():
     fields = AttributeField.query.order_by(AttributeField.sort_order, AttributeField.label).all()
-    return jsonify([f.json() for f in fields])
+    return jsonify([
+        {**field.json(), 'game_scoped': _resolve_ancestor_chain(field)[-1].parent_key == 'game'}
+        for field in fields
+    ])
 
 
 @api.route('/api/attribute-fields', methods=["POST"])
@@ -259,49 +270,60 @@ def _game_or_404(game_key):
 
 @api.route('/api/games/<game_key>/attributes', methods=["GET"])
 def get_game_attributes(game_key):
-    """Fields enabled for this game (+ per-game label/unit) with their options.
-    Also includes global fields (parent_key != 'game') so the edit form can
-    always show e.g. Platform / Score."""
+    """Return applicable fields, or all game fields for configuration."""
     game = _game_or_404(game_key)
     if not game:
         return Response(status=404, response='Game not found.')
 
-    enabled = {
-        ga.field_key: ga
-        for ga in GameAttribute.query.filter_by(game_id=game.id).all()
+    configure = request.args.get('configure') == '1'
+    settings = {
+        row.field_key: row for row in GameAttribute.query.filter_by(game_id=game.id).all()
     }
-    global_fields = AttributeField.query.filter(
-        (AttributeField.parent_key.is_(None)) | (AttributeField.parent_key != 'game')
-    ).all()
+    options = {}
+    for option in (AttributeOption.query
+                   .filter((AttributeOption.game_id == game.id) | AttributeOption.game_id.is_(None))
+                   .order_by(AttributeOption.sort_order, AttributeOption.value)):
+        options.setdefault((option.field_key, option.game_id), []).append(option.json())
 
     result = []
-    seen = set()
+    for field in AttributeField.query.order_by(AttributeField.sort_order, AttributeField.label):
+        chain = _resolve_ancestor_chain(field)
+        scoped = chain[-1].parent_key == 'game'
+        own_options = options.get((field.key, game.id), [])
+        shared_options = options.get((field.key, None), [])
+        setting = settings.get(field.key)
+        enabled = not scoped or all(
+            _game_field_enabled(ancestor, settings.get(ancestor.key), options.get((ancestor.key, game.id)))
+            for ancestor in chain
+        )
+        if (configure and not scoped) or (not configure and not enabled):
+            continue
 
-    def emit(field, ga=None):
-        if field.key in seen:
-            return
-        seen.add(field.key)
-        j = field.json()
-        if ga:
-            j['label'] = ga.label or field.label
-            j['unit'] = ga.unit
-            j['sort_order'] = ga.sort_order
-        # options: game-scoped for game-parented enums, global otherwise
+        item = field.json()
+        item['game_scoped'] = scoped
+        if setting:
+            item.update(label=setting.label or field.label, unit=setting.unit, sort_order=setting.sort_order)
+        if configure:
+            item['enabled'] = _game_field_enabled(field, setting, own_options)
+            item['available'] = enabled
         if field.type == 'enum':
-            if field.parent_key == 'game':
-                opts = AttributeOption.query.filter_by(game_id=game.id, field_key=field.key)
-            else:
-                opts = AttributeOption.query.filter_by(game_id=None, field_key=field.key)
-            j['options'] = [o.json() for o in opts.order_by(AttributeOption.sort_order, AttributeOption.value).all()]
-        result.append(j)
+            # Older nested enums used the shared list. Use that list until a game
+            # defines its own choices. Existing values still carry their labels.
+            item['options'] = (
+                own_options if configure or field.parent_key == 'game'
+                else (own_options or shared_options) if scoped else shared_options
+            )
+        result.append(item)
 
-    for ga in GameAttribute.query.filter_by(game_id=game.id).order_by(GameAttribute.sort_order).all():
-        if ga.field:
-            emit(ga.field, ga)
-    for f in global_fields:
-        emit(f, enabled.get(f.key))
+    return jsonify(sorted(result, key=lambda item: (item['sort_order'], item['label'])))
 
-    return jsonify(result)
+
+def _game_field_enabled(field, setting, game_options):
+    if setting:
+        return setting.enabled
+    # Nested fields follow their parent by default. Older direct enums could
+    # already have choices without having a game_attribute record.
+    return field.parent_key != 'game' or bool(game_options)
 
 
 @api.route('/api/games/<game_key>/attributes', methods=["POST"])
@@ -317,8 +339,9 @@ def enable_game_attribute(game_key):
         return Response(status=404, response='Field not found.')
     ga = GameAttribute.query.filter_by(game_id=game.id, field_key=field_key).first()
     if not ga:
-        ga = GameAttribute(game_id=game.id, field_key=field_key)
+        ga = GameAttribute(game_id=game.id, field_key=field_key, sort_order=field.sort_order)
         db.session.add(ga)
+    ga.enabled = True
     if 'label' in data:
         ga.label = (data['label'] or '').strip() or None
     if 'unit' in data:
@@ -335,9 +358,14 @@ def disable_game_attribute(game_key, field_key):
     game = _game_or_404(game_key)
     if not game:
         return Response(status=404)
-    GameAttribute.query.filter_by(game_id=game.id, field_key=field_key).delete()
-    # drop this game's option list for the field too
-    AttributeOption.query.filter_by(game_id=game.id, field_key=field_key).delete()
+    field = AttributeField.query.filter_by(key=field_key).first()
+    if not field or _resolve_ancestor_chain(field)[-1].parent_key != 'game':
+        return Response(status=400, response='This field is not game-specific.')
+    setting = GameAttribute.query.filter_by(game_id=game.id, field_key=field_key).first()
+    if setting is None:
+        setting = GameAttribute(game_id=game.id, field_key=field_key, sort_order=field.sort_order)
+        db.session.add(setting)
+    setting.enabled = False
     db.session.commit()
     return Response(status=200)
 
@@ -353,10 +381,10 @@ def add_game_attribute_option(game_key, field_key):
         return Response(status=400, response='Field is not an enum.')
     data = request.json or {}
     value = (data.get('value') or '').strip()
-    if not value:
-        return Response(status=400, response='value is required.')
+    if not value or len(value) > 128:
+        return Response(status=400, response='Enter a choice between 1 and 128 characters.')
 
-    game_id = game.id if field.parent_key == 'game' else None
+    game_id = game.id if _resolve_ancestor_chain(field)[-1].parent_key == 'game' else None
     existing = AttributeOption.query.filter_by(game_id=game_id, field_key=field_key, value=value).first()
     if existing:
         return jsonify(existing.json()), 200
@@ -378,8 +406,16 @@ def update_attribute_option(option_id):
     if not opt:
         return Response(status=404)
     data = request.json or {}
-    if 'value' in data and data['value'].strip():
-        opt.value = data['value'].strip()
+    if 'value' in data:
+        value = (data['value'] or '').strip()
+        if not value or len(value) > 128:
+            return Response(status=400, response='Enter a choice between 1 and 128 characters.')
+        duplicate = AttributeOption.query.filter_by(
+            game_id=opt.game_id, field_key=opt.field_key, value=value
+        ).filter(AttributeOption.id != opt.id).first()
+        if duplicate:
+            return Response(status=409, response='That choice already exists.')
+        opt.value = value
     if 'sort_order' in data:
         opt.sort_order = int(data['sort_order'])
     db.session.commit()
@@ -420,7 +456,7 @@ def add_global_field_option(key):
     field = AttributeField.query.filter_by(key=key).first()
     if not field or field.type != 'enum':
         return Response(status=400, response='Field is not an enum.')
-    if field.parent_key == 'game':
+    if _resolve_ancestor_chain(field)[-1].parent_key == 'game':
         return Response(status=400, response='This field is game-scoped; add options via the game.')
     data = request.json or {}
     value = (data.get('value') or '').strip()
@@ -783,14 +819,25 @@ def _set_one_value(media_type, media_id, field, value):
         if not field.multi and len(option_ids) > 1:
             return f'"{field.label}" only allows one value.'
         valid_ids = set()
+        scoped = _resolve_ancestor_chain(field)[-1].parent_key == 'game'
+        game_id = _media_game_id(media_type, media_id) if scoped else None
         for oid in option_ids:
-            opt = db.session.get(AttributeOption, int(oid))
+            try:
+                opt = db.session.get(AttributeOption, int(oid))
+            except (TypeError, ValueError):
+                return f'Invalid option for "{field.label}".'
             if not opt or opt.field_key != field.key:
                 return f'Invalid option for "{field.label}".'
-            if field.parent_key == 'game':
-                game_id = _media_game_id(media_type, media_id)
-                if opt.game_id != game_id:
-                    return f'That "{field.label}" option does not belong to this {media_type}\'s game.'
+            if opt.game_id != game_id:
+                legacy_nested_option = scoped and field.parent_key != 'game' and opt.game_id is None
+                if legacy_nested_option:
+                    has_local_options = AttributeOption.query.filter_by(game_id=game_id, field_key=field.key).first()
+                    already_selected = MediaAttributeOption.query.filter_by(
+                        media_type=media_type, media_id=media_id, field_key=field.key, option_id=opt.id
+                    ).first()
+                    legacy_nested_option = not has_local_options or already_selected is not None
+                if not legacy_nested_option:
+                    return f'That "{field.label}" option is unavailable for this {media_type}.'
             valid_ids.add(opt.id)
         MediaAttributeOption.query.filter_by(
             media_type=media_type, media_id=media_id, field_key=field.key
@@ -882,15 +929,15 @@ def bulk_set_attributes():
         if not _media_or_404(media_type, media_id):
             skipped.append({"id": media_id, "error": "not found"})
             continue
-        item_ok = True
-        for field_key in order:
-            err = _set_one_value(media_type, media_id, fields[field_key], values[field_key])
-            if err:
-                item_ok = False
-                skipped.append({"id": media_id, "error": err})
-                break
-        if item_ok:
-            updated.append(media_id)
+        with db.session.begin_nested() as item:
+            for field_key in order:
+                err = _set_one_value(media_type, media_id, fields[field_key], values[field_key])
+                if err:
+                    item.rollback()
+                    skipped.append({"id": media_id, "error": err})
+                    break
+            else:
+                updated.append(media_id)
     db.session.commit()
     return jsonify({"updated": len(updated), "skipped": skipped})
 

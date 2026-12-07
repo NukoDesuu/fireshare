@@ -19,8 +19,8 @@ const service = {
   },
 
   // Per-game enable + options
-  getGameAttributes(gameKey) {
-    return Api().get(`/api/games/${gameKey}/attributes`)
+  getGameAttributes(gameKey, configure = false) {
+    return Api().get(`/api/games/${gameKey}/attributes`, { params: configure ? { configure: 1 } : {} })
   },
   enableGameAttribute(gameKey, fieldKey, data = {}) {
     return Api().post(`/api/games/${gameKey}/attributes`, { field_key: fieldKey, ...data })
